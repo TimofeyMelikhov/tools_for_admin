@@ -4,6 +4,7 @@ import { Box, Button, Typography } from '@mui/material'
 import { enqueueSnackbar } from 'notistack'
 
 import type { ExcelRow } from '@/shared/lib/excel'
+import { ExcelTemplateDownloadButton } from '@/shared/ui/excelFlow'
 import { ExcelPreviewTable } from '@/shared/ui/excelPreviewTable'
 import { ExcelUploader } from '@/shared/ui/excelUploader'
 import { Preloader } from '@/shared/ui/preloader'
@@ -104,9 +105,28 @@ export const TrainingAssignWidget = ({
 
 	return (
 		<div className={styles.container}>
-			<Typography variant='h4' gutterBottom align='center'>
-				{title}
-			</Typography>
+			<Box
+				sx={{
+					display: 'grid',
+					gridTemplateColumns: { md: '1fr auto 1fr' },
+					rowGap: 1
+				}}
+			>
+				<Box sx={{ gridColumn: { md: 3 }, gridRow: 1, justifySelf: 'end' }}>
+					<ExcelTemplateDownloadButton
+						assetName='training-assignment-template.xlsx'
+						fileName='Шаблон для назначения курсов и тестов.xlsx'
+					/>
+				</Box>
+				<Typography
+					variant='h4'
+					gutterBottom
+					align='center'
+					sx={{ gridColumn: { md: 2 }, gridRow: { md: 1 } }}
+				>
+					{title}
+				</Typography>
+			</Box>
 
 			<div className={styles.filters}>
 				{selectedAction && (

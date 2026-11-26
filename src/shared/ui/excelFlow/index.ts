@@ -1,4 +1,5 @@
 export { ExcelFlow } from './ExcelFlow'
+export { ExcelTemplateDownloadButton } from './ExcelTemplateDownloadButton'
 export type {
 	ExcelFlowProps,
 	ExcelFlowResult,

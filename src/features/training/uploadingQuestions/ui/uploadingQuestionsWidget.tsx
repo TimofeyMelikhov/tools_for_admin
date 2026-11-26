@@ -1,14 +1,9 @@
-import { Button } from '@mui/material'
-import { MdDownload } from 'react-icons/md'
-
-import { ExcelFlow } from '@/shared/ui/excelFlow'
+import { ExcelFlow, ExcelTemplateDownloadButton } from '@/shared/ui/excelFlow'
 
 import { uploadingQuestionsColumnMap } from '../model/excelMapping'
 import { useUploadingQuestions } from '../model/useUploadingQuestions'
 
 import styles from './uploadingQuestionsWidget.module.scss'
-
-const templateDownloadUrl = `${import.meta.env.BASE_URL}question-upload-template.xlsx`
 
 const uploadingQuestionsFlowConfig = {
 	columnMap: uploadingQuestionsColumnMap,
@@ -48,16 +43,10 @@ export const UploadingQuestionsWidget = () => {
 			<ExcelFlow
 				{...uploadingQuestionsFlowConfig}
 				titleSlot={
-					<Button
-						component='a'
-						download='Шаблон для загрузки вопросов.xlsx'
-						href={templateDownloadUrl}
-						size='small'
-						startIcon={<MdDownload />}
-						variant='outlined'
-					>
-						Скачать шаблон
-					</Button>
+					<ExcelTemplateDownloadButton
+						assetName='question-upload-template.xlsx'
+						fileName='Шаблон для загрузки вопросов.xlsx'
+					/>
 				}
 				excelData={excelData}
 				excelLength={excelLength}
