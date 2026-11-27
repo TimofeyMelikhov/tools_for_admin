@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { type ReactNode, useMemo } from 'react'
 
 import { Box, Button, Typography } from '@mui/material'
 import Select from 'react-select'
@@ -23,12 +23,14 @@ type Props = {
 	forcedAction?: GroupAction
 	title?: string
 	submitText?: string
+	titleSlot?: ReactNode
 }
 
 export const GroupManagementWidget = ({
 	forcedAction,
 	title = 'Управление группами',
-	submitText
+	submitText,
+	titleSlot
 }: Props) => {
 	const {
 		state,
@@ -82,9 +84,27 @@ export const GroupManagementWidget = ({
 
 	return (
 		<div className={styles.container}>
-			<Typography variant='h4' gutterBottom align='center'>
-				{title}
-			</Typography>
+			<Box
+				sx={{
+					display: 'grid',
+					gridTemplateColumns: { md: '1fr auto 1fr' },
+					rowGap: 1
+				}}
+			>
+				{titleSlot && (
+					<Box sx={{ gridColumn: { md: 3 }, gridRow: 1, justifySelf: 'end' }}>
+						{titleSlot}
+					</Box>
+				)}
+				<Typography
+					variant='h4'
+					gutterBottom
+					align='center'
+					sx={{ gridColumn: { md: 2 }, gridRow: { md: 1 } }}
+				>
+					{title}
+				</Typography>
+			</Box>
 
 			<div className={styles.filters}>
 				{selectedAction && (
