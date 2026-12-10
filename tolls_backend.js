@@ -1,13 +1,4 @@
-<%
-var DEV_MODE = customWebTemplate.access.enable_anonymous_access;
-if (DEV_MODE) {
-  // Для тестирования, шаблон должен быть анонимным.
-  Request.AddRespHeader("Access-Control-Allow-Origin", "*", false);
-  Request.AddRespHeader("Access-Control-Expose-Headers", "Error-Message");
-  Request.AddRespHeader("Access-Control-Allow-Headers", "origin, content-type, accept");
-  Request.AddRespHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-  Request.AddRespHeader("Access-Control-Allow-Credentials", "true");
-}
+﻿<%
 Request.RespContentType = "application/json";
 Request.AddRespHeader("Content-Security-Policy", "frame-ancestors 'self'");
 Request.AddRespHeader("X-XSS-Protection", "1");
@@ -15,209 +6,241 @@ Request.AddRespHeader("X-Frame-Options", "SAMEORIGIN");
 
 var CONFIG = {
   ASSESSMENT_CATEGORY_ID: '7196223977071540682',
-<<<<<<< HEAD
-  MAX_SCORE_CUSTOM_FIELD_CODE: 'max_score'
-=======
   MAX_SCORE_CUSTOM_FIELD_CODE: 'max_score',
-  ASSESSMENT_CODE_ALLOWED_CHARS: 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'
->>>>>>> 691516930e14bee22e8e206a5c78c944488e110c
+  LOG_NAME: 'tools_log',
+  PERSON_LOOKUP_BATCH_SIZE: 500,
+  QUESTION_HISTORY_DAYS: 5,
+  MENU: [
+    {
+      id: 1,
+      title: 'Управление обучением',
+      route: '/TrainingManagement',
+      image: '/download_file.html?file_id=7211847675551799640',
+      accessParam: 'accessTrainingManagementId'
+    },
+    {
+      id: 2,
+      title: 'Управление группами',
+      route: '/groupManagement',
+      image: '/download_file.html?file_id=7211847730371951683',
+      accessParam: 'groupManagement'
+    },
+    {
+      id: 3,
+      title: 'Назначение адаптации',
+      route: '/AssignAdapt',
+      image: '/download_file.html?file_id=7211847826781758933',
+      accessParam: 'adaptationGroup'
+    },
+    {
+      id: 4,
+      title: 'Управление наставниками',
+      route: '/mentorManagement',
+      image: '/download_file.html?file_id=7211847794811690062',
+      accessParam: 'mentorManagementGroup'
+    }
+  ],
+  METHOD_SECTIONS: {
+    getCourses: 1,
+    getAssessments: 1,
+    uploadingQuestions: 1,
+    getRecentQuestions: 1,
+    createAssessment: 1,
+    getGroups: 2,
+    getCollaborators: 2,
+    addToGroup: 2,
+    deletePersonFromGroup: 2,
+    moveToGroup: 2,
+    installLeader: 2,
+    getPersonsGroup: 2,
+    assignAdaptation: 3,
+    rewardsUpdate: 4,
+    mentorsProfileUpdate: 4,
+    checkMentorsData: 4
+  }
 };
 
-/* --- utils --- */
+var responseError;
+
 function getParam(name) {
   return tools_web.get_web_param(curParams, name, undefined, 0);
 }
-/*
-* Выбирает все записи sql запроса
-* @param {string} query - sql-выражение
-*/
+
 function selectAll(query) {
-  return ArraySelectAll(tools.xquery("sql: " + query));
+  return ArraySelectAll(tools.xquery('sql: ' + query));
 }
-/*
-* Выбирает первую запись sql запроса
-* @param {string} query - sql-выражение
-* @param {any} defaultObj - значение по умолчанию
-*/
-function selectOne(query, defaultObj) {
-  if (defaultObj === void 0) { defaultObj = undefined; }
-  return ArrayOptFirstElem(tools.xquery("sql: " + query), defaultObj);
+
+function sqlText(value) {
+  if (value === null || value === undefined) {
+    return 'CAST(NULL AS nvarchar(4000))';
+  }
+
+  return 'N' + SqlLiteral('' + value);
 }
-/**
-* Создает поток ошибки с объектом error
-* @param {object} errorObject - объект ошибки
-*/
+
 function HttpError(errorObject) {
-  throw new Error(EncodeJson(errorObject));
-}
-
-/* --- global --- */
-var curUserId = DEV_MODE
-  ? OptInt("7079554317075315721") // id пользователя
-  : OptInt(Request.Session.Env.curUserID);
-var curUser = DEV_MODE ? tools.open_doc(curUserId).TopElem : Request.Session.Env.curUser;
-/* --- logic --- */
-
-var logConfig = {
-  code: "tools_log",
-  type: "tools",
-  id: customWebTemplate.id
+  responseError = errorObject;
+  throw new Error(errorObject.message);
 }
 
 function log(message, type) {
-  type = IsEmptyValue(type) ? "INFO" : StrUpperCase(type);
-
-  if (ObjectType(message) === "JsObject" || ObjectType(message) === "JsArray" || ObjectType(message) === "XmLdsSeq" || ObjectType(message) === "XmElem") {
-    message = tools.object_to_text(message, "json")
+  type = IsEmptyValue(type) ? 'INFO' : StrUpperCase(type);
+  if (ObjectType(message) === 'JsObject' || ObjectType(message) === 'JsArray') {
+    message = tools.object_to_text(message, 'json');
   }
-
-  var log = "["+type+"]["+logConfig.type+"]["+logConfig.id+"]: "+message;
-
-  if(DEV_MODE) {
-    alert(log)
-  } else {
-    EnableLog(logConfig.code, true)
-    LogEvent(logConfig.code, log);
-    EnableLog(logConfig.code, false)
-  }  
+  EnableLog(CONFIG.LOG_NAME, true);
+  LogEvent(CONFIG.LOG_NAME, '[' + type + '][tools][' + customWebTemplate.id + ']: ' + message);
+  EnableLog(CONFIG.LOG_NAME, false);
 }
 
-function checkUserRole() {
-  try {
-    var menuConfig = [
-      {
-        id: 1,
-        title: 'Управление обучением',
-        route: '/TrainingManagement',
-        image: 'https://webtutor.stdp.ru/download_file.html?file_id=7211847675551799640',
-        groupId: getParam("accessTrainingManagementId")
-      },
-      {
-        id: 2,
-        title: 'Управление группами',
-        route: '/groupManagement',
-        image: 'https://webtutor.stdp.ru/download_file.html?file_id=7211847730371951683',
-        groupId: getParam("groupManagement")
-      },
-      {
-        id: 3,
-        title: 'Назначение адаптации',
-        route: '/AssignAdapt',
-        image: 'https://webtutor.stdp.ru/download_file.html?file_id=7211847826781758933',
-        groupId: getParam("adaptationGroup")
-      },
-      {
-        id: 4,
-        title: 'Управление наставниками',
-        route: '/mentorManagement',
-        image: 'https://webtutor.stdp.ru/download_file.html?file_id=7211847794811690062',
-        groupId: getParam("mentorManagementGroup")
-      }
-    ];
-    var groupId
-    var allGroupIds = [];
-    for (menuConfigItem in menuConfig) {
-      groupId = menuConfigItem.groupId;
-      if (groupId) {
-        allGroupIds.push(groupId);
-      }
+function checkUserRole(userId) {
+  var groupIds = [];
+  var menuItems = [];
+  var groupId;
+  var menuItem;
+
+  for (menuItem in CONFIG.MENU) {
+    groupIds.push(OptInt(getParam(menuItem.accessParam), 0));
+  }
+
+  var configuredIds = ArraySelectDistinct(ArraySelect(groupIds, 'This != 0'), 'This');
+  if (ArrayCount(configuredIds) === 0) {
+    return menuItems;
+  }
+
+  var memberships = ArraySelectAll(tools.xquery(
+    "for $g in group_collaborators
+     where $g/collaborator_id = " + userId + "
+       and MatchSome($g/group_id, (" + ArrayMerge(configuredIds, 'This', ',') + "))
+     return $g/Fields('group_id')"
+  ));
+
+  for (var index = 0; index < CONFIG.MENU.length; index++) {
+    groupId = groupIds[index];
+    if (groupId !== 0 && ArrayOptFindByKey(memberships, groupId, 'group_id') != undefined) {
+      menuItem = CONFIG.MENU[index];
+      menuItems.push({
+        id: menuItem.id,
+        title: menuItem.title,
+        route: menuItem.route,
+        image: menuItem.image
+      });
     }
-  
-    var userGroupsMap = {};
-    
-    if (allGroupIds.length > 0) {
-      var result = selectAll(
-        "SELECT group_id FROM group_collaborators " +
-        "WHERE group_id IN (" + allGroupIds.join(",") + ") " +
-        "AND collaborator_id = " + curUserId
-      );
-      
-      for (group in result) {
-        groupId = group.group_id;
-        userGroupsMap[groupId] = true;
+  }
+
+  return menuItems;
+}
+
+function requireSectionAccess(userId, sectionId) {
+  if (ArrayOptFindByKey(checkUserRole(userId), sectionId, 'id') == undefined) {
+    throw HttpError({ code: 403, message: 'У вас нет доступа к этому разделу.' });
+  }
+}
+
+function getExcelRows(body) {
+  var rows = body.GetOptProperty('excelObj', []);
+  if (ObjectType(rows) !== 'JsArray') {
+    throw HttpError({ code: 400, message: 'Передайте данные в виде списка строк.' });
+  }
+  return rows;
+}
+
+// Сравнение кириллицы и пробелов остаётся на стороне БД.
+function findRightPersons(rows, result, adaptMode) {
+  var persons = [];
+  var candidatesByRow = [];
+  var fields = 'c.id, c.fullname, c.position_name, c.position_parent_name';
+  var batchEnd;
+  var values;
+  var row;
+  var candidates;
+  var candidate;
+  var matches;
+  var rowIndex;
+
+  if (adaptMode) {
+    fields += ', c.position_id, c.position_parent_id';
+  }
+
+  for (var batchStart = 0; batchStart < rows.length; batchStart += CONFIG.PERSON_LOOKUP_BATCH_SIZE) {
+    batchEnd = batchStart + CONFIG.PERSON_LOOKUP_BATCH_SIZE;
+    values = [];
+    for (rowIndex = batchStart; rowIndex < batchEnd && rowIndex < rows.length; rowIndex++) {
+      row = rows[rowIndex];
+      if (ObjectType(row) !== 'JsObject') {
+        throw HttpError({ code: 400, message: 'Некорректные данные сотрудника. Строка ' + (rowIndex + 1) + '.' });
       }
+      values.push('(' + rowIndex + ', ' + sqlText(row.GetOptProperty('fullname', null)) + ', '
+        + sqlText(row.GetOptProperty('position_name', null)) + ', '
+        + sqlText(row.GetOptProperty('position_parent_name', null)) + ')');
+      candidatesByRow.push([]);
     }
-    var menuItems = []
-    for (menuItem in menuConfig) {
-      if (GetOptObjectProperty(userGroupsMap, menuItem.groupId)) {
-        menuItems.push({
-          id: menuItem.id,
-          title: menuItem.title,
-          route: menuItem.route,
-          image: menuItem.image
+
+    candidates = selectAll("
+      SELECT input.row_index, " + fields + "
+      FROM (VALUES " + values.join(',') + ") AS input(row_index, fullname, position_name, position_parent_name)
+      INNER JOIN collaborators c
+        ON c.fullname = input.fullname
+       AND (input.position_name IS NULL OR c.position_name = input.position_name)
+       AND (input.position_parent_name IS NULL OR c.position_parent_name = input.position_parent_name)
+      WHERE c.is_dismiss = 0
+         OR (c.is_dismiss = 1 AND c.dismiss_date >= DATEADD(month, -3, CAST(GETDATE() AS date)))
+    ");
+
+    for (candidate in candidates) {
+      rowIndex = OptInt(candidate.row_index);
+      candidatesByRow[rowIndex].push(candidate);
+    }
+  }
+
+  for (rowIndex = 0; rowIndex < rows.length; rowIndex++) {
+    matches = candidatesByRow[rowIndex];
+    if (matches.length === 0) {
+      result.notFoundPersons.push(rows[rowIndex]);
+      persons.push(null);
+    } else if (matches.length > 1) {
+      for (candidate in matches) {
+        result.dublicatePersons.push({
+          id: '' + candidate.id,
+          fullname: RValue(candidate.fullname),
+          position_name: RValue(candidate.position_name),
+          position_parent_name: RValue(candidate.position_parent_name)
         });
       }
+      persons.push(null);
+    } else {
+      persons.push(matches[0]);
     }
-
-    return menuItems;
-  } catch (error) {
-    alert("Ошибка при формировании пунктов меню: " + error.message)
-  }
-}
-
-function findRightPerson(personData, resultObj, adaptMode) {
-  var _query_str
-  if(adaptMode === true) {
-    _query_str = "SELECT * FROM collaborators WHERE fullname = " + XQueryLiteral(personData.fullname);
-  } else {
-    _query_str = "SELECT id, fullname, position_name, position_parent_name FROM collaborators WHERE fullname = " + XQueryLiteral(personData.fullname);
-  }
-  
-  if (personData.position_name !== null) {
-    _query_str += " AND position_name = " + XQueryLiteral(personData.position_name);
-  }
-  if (personData.position_parent_name !== null) {
-    _query_str += " AND position_parent_name = " + XQueryLiteral(personData.position_parent_name);
   }
 
-  _query_str += " AND (is_dismiss = 0 OR (is_dismiss = 1 AND dismiss_date IS NOT NULL AND dismiss_date >= DATEADD(month, -3, CAST(GETDATE() AS date))))";
-
-  try {
-    var receivedPersons = selectAll(_query_str);
-
-    if (receivedPersons.length === 0) {
-      resultObj.notFoundPersons.push(personData);
-      return null;
-    }
-
-    if (receivedPersons.length > 1) {
-      for (person in receivedPersons) {
-        resultObj.dublicatePersons.push(person);
-      }
-      return null;
-    }
-
-    return receivedPersons[0];
-
-  } catch (err) {
-    log("Ошибка при выполнении запроса XQuery: " + err.message);
-    return null;
-  }
+  return persons;
 }
 
 function getCourses() {
   var categoryCourseId = getParam("categoryCourseId")
-  return selectAll("SELECT c.id, c.name, c.code, c.modification_date FROM courses c CROSS APPLY c.role_id.nodes('/role_id') AS R(x) WHERE R.x.value('.', 'varchar(50)') = '" + categoryCourseId + "'");
+  return selectAll("SELECT c.id, c.name, c.code, c.modification_date FROM courses c CROSS APPLY c.role_id.nodes('/role_id') AS R(x) WHERE R.x.value('.', 'varchar(50)') = " + SqlLiteral('' + categoryCourseId));
 }
 function getAssessments() {
   var categoryAssessmentsId = getParam("categoryAssessmentsId")
-  return selectAll("SELECT id, code, title AS name, modification_date FROM assessments a CROSS APPLY a.role_id.nodes('/role_id') AS R(x) WHERE R.x.value('.', 'varchar(50)') = '" + categoryAssessmentsId + "'");
+  return selectAll("SELECT id, code, title AS name, modification_date FROM assessments a CROSS APPLY a.role_id.nodes('/role_id') AS R(x) WHERE R.x.value('.', 'varchar(50)') = " + SqlLiteral('' + categoryAssessmentsId));
 }
 function getGroups() {
   var categoryGroupId = getParam("categoryGroupId")
-  return selectAll("SELECT g.id, g.code, g.name, g.modification_date FROM groups g CROSS APPLY g.role_id.nodes('/role_id') AS R(x) WHERE R.x.value('.', 'varchar(50)') = '" + categoryGroupId + "'");
+  return selectAll("SELECT g.id, g.code, g.name, g.modification_date FROM groups g CROSS APPLY g.role_id.nodes('/role_id') AS R(x) WHERE R.x.value('.', 'varchar(50)') = " + SqlLiteral('' + categoryGroupId));
 }
 function getCollaborators(body) {
-  var strQuery = body.search
-  return selectAll("SELECT c.id, c.fullname, c.position_name, c.position_parent_name FROM collaborators c WHERE c.is_dismiss = '0' AND c.fullname LIKE '%" + strQuery + "%'")
+  var search = body.GetOptProperty('search', '');
+  return selectAll("
+    SELECT c.id, c.fullname, c.position_name, c.position_parent_name
+    FROM collaborators c
+    WHERE c.is_dismiss = 0 AND c.fullname LIKE " + sqlText('%' + search + '%')
+  );
 }
 
 function getPersonsGroup(body) {
-  var groupId = body.id
-
-  if(!groupId) {
-    log("Айди группы неизвестно")
-    return null
+  var groupId = OptInt(body.GetOptProperty('id'), 0);
+  if (!groupId) {
+    throw HttpError({ code: 400, message: 'Выберите группу.' });
   }
 
   return selectAll("\
@@ -237,64 +260,69 @@ function getPersonsGroup(body) {
     ")
 }
 
-function assignCourses(body) {
-  var selectedCourse = body.GetOptProperty("currentObj").id
-  var excelData = body.excelObj
-  var time = body.GetOptProperty("time") ? body.GetOptProperty("time") : 30
-
-  var resultObj = {
+function assignTraining(body, isTest) {
+  var selected = body.GetOptProperty('currentObj');
+  var objectId = ObjectType(selected) === 'JsObject' ? OptInt(selected.GetOptProperty('id'), 0) : 0;
+  var excelData = getExcelRows(body);
+  var time = body.GetOptProperty('time', '');
+  var testDoc;
+  var rightPerson;
+  var activation;
+  var assignmentId;
+  var result = {
     counterPersons: 0,
     notFoundPersons: [],
     dublicatePersons: [],
-    prevAssign: []
-  }
-  
-  for(var i = 0; i < excelData.length; i++) {
-    rightPerson = findRightPerson(excelData[i], resultObj, false);
+    prevAssign: [],
+    failedPersons: []
+  };
 
+  if (!objectId) {
+    throw HttpError({ code: 400, message: isTest ? 'Выберите тест.' : 'Выберите курс.' });
+  }
+  if (excelData.length === 0) {
+    throw HttpError({ code: 400, message: 'Добавьте строки с сотрудниками.' });
+  }
+  if (!time) {
+    time = 30;
+  }
+
+  var persons = findRightPersons(excelData, result, false);
+  for (var index = 0; index < persons.length; index++) {
+    rightPerson = persons[index];
     if (rightPerson === null) {
       continue;
     }
 
-    activeResultCourse = tools.activate_course_to_person(rightPerson.id, selectedCourse, null, null, null, time)
-
-    if(OptInt(activeResultCourse, 0) !== 0) {
-      resultObj.prevAssign.push(excelData[i])
-      continue
+    try {
+      if (isTest) {
+        if (testDoc == undefined) {
+          testDoc = tools.open_doc(objectId);
+        }
+        activation = tools.activate_test_to_person(OptInt(rightPerson.id), objectId, null, null, testDoc.TopElem, null, time);
+      } else {
+        activation = tools.activate_course_to_person(OptInt(rightPerson.id), objectId, null, null, null, time);
+      }
+    } catch (error) {
+      log('Назначение обучения ' + objectId + ', сотрудник ' + rightPerson.id + ': ' + error, 'ERROR');
+      throw HttpError({
+        code: 500,
+        message: 'Не удалось назначить обучение для строки ' + (index + 1)
+          + '. Назначено до остановки: ' + result.counterPersons + ' из ' + excelData.length + '.'
+      });
     }
 
-    resultObj.counterPersons++
-  }
-  return resultObj;
-}
-function assignAssessments(body) {
-  var selectedTest = body.GetOptProperty("currentObj").id
-  var excelData = body.excelObj
-  var time = body.GetOptProperty("time") ? body.GetOptProperty("time") : 30
-
-  var resultObj = {
-    counterPersons: 0,
-    notFoundPersons: [],
-    dublicatePersons: [],
-    prevAssign: []
-  }
-
-  for(var i = 0; i < excelData.length; i++) {
-    rightPerson = findRightPerson(excelData[i], resultObj, false);
-
-    if (rightPerson === null) {
-      continue;
+    assignmentId = OptInt(activation);
+    if (activation === null || activation === undefined || assignmentId === 0) {
+      result.failedPersons.push(excelData[index]);
+    } else if (assignmentId != undefined) {
+      result.prevAssign.push(excelData[index]);
+    } else {
+      result.counterPersons++;
     }
-    activeResultTest = tools.activate_test_to_person(rightPerson.id, selectedTest, null, null, null, null, time)
-
-    if(OptInt(activeResultTest, 0) !== 0) {
-      resultObj.prevAssign.push(excelData[i])
-      continue
-    }
-
-    resultObj.counterPersons++
   }
-  return resultObj;
+
+  return result;
 }
 
 function saveAnswerImagesByPosition(answerList) {
@@ -377,13 +405,23 @@ function getQuestionMatchPairs(value) {
     return matchPairs;
   }
 
-  for (pair in parsedPairs) {
-    left = pair.left == undefined || pair.left == null ? '' : Trim('' + pair.left);
-    right = pair.right == undefined || pair.right == null ? '' : Trim('' + pair.right);
+  if (ObjectType(parsedPairs) !== 'JsArray') {
+    return matchPairs;
+  }
 
-    if (left != '' && right != '') {
-      matchPairs.push({ left: left, right: right });
+  for (pair in parsedPairs) {
+    if (ObjectType(pair) !== 'JsObject') {
+      return [];
     }
+    left = pair.GetOptProperty('left');
+    right = pair.GetOptProperty('right');
+    left = IsEmptyValue(left) ? '' : Trim('' + left);
+    right = IsEmptyValue(right) ? '' : Trim('' + right);
+
+    if (left === '' || right === '') {
+      return [];
+    }
+    matchPairs.push({ left: left, right: right });
   }
 
   return matchPairs;
@@ -398,127 +436,191 @@ function addMatchItemAnswer(questionTopElem, matchPair) {
 }
 
 function uploadingQuestions(body) {
-  var responseObj = {
-    success: true,
-    code: 201,
-    message: "Все вопросы успешно загружены",
-    counterPersons: 0,
+  var questions = getExcelRows(body);
+  var codes = [];
+  var existingMap = {};
+  var processed = 0;
+  var existingItems;
+  var existingItem;
+  var question;
+  var code;
+  var questionDoc;
+  var questionTopElem;
+  var questionType;
+  var isInputQuestion;
+  var matchSource;
+  var matchPairs;
+  var answerOptions;
+  var answerIndex;
+  var answerChild;
+  var answerImage;
+  var savedAnswerImages;
+  var existingId;
+  var location;
+  var index;
+
+  if (questions.length === 0) {
+    throw HttpError({ code: 400, message: 'Добавьте строки с вопросами.' });
   }
 
-	var questionDoc, questionDocTE, answerOptions, correctAnswerNum, existingId, savedAnswerImages, answerImage, answerIndex, matchPairs
-	var question, existTest, answerChild, questionType, isInputQuestion
-  var existingMap = {};
-
-  var questionsArray = body.GetOptProperty("excelObj", [])
-
-  var codesArr = ArrayExtractKeys(questionsArray, 'code')
+  for (index = 0; index < questions.length; index++) {
+    question = questions[index];
+    code = ObjectType(question) === 'JsObject' ? question.GetOptProperty('code', '') : '';
+    if (code === null || code === undefined || Trim('' + code) === '') {
+      throw HttpError({ code: 400, message: 'Укажите код вопроса в строке ' + (index + 1) + '.' });
+    }
+    codes.push(SqlLiteral('' + code));
+  }
 
   try {
-    var sqlStr = "SELECT i.id, i.code FROM items i WHERE i.code IN ('" + codesArr.join("', '") + "')"
-    var existingTestsArr = selectAll(sqlStr)
-
-    for (existTest in existingTestsArr) {
-      existingMap[existTest.code] = existTest.id.Value;
+    existingItems = selectAll('SELECT id, code FROM items WHERE code IN (' + codes.join(',') + ')');
+    for (existingItem in existingItems) {
+      existingMap.SetProperty('code:' + existingItem.code, OptInt(existingItem.id));
     }
-    
   } catch (error) {
-    log("Ошибка при поиске вопросов: " + error.message)
-    responseObj.success = false;
-    responseObj.code = 500;
-    responseObj.message = "Ошибка при поиске существующих вопросов";
-    return responseObj;
+    log('Поиск существующих вопросов: ' + error, 'ERROR');
+    throw HttpError({ code: 500, message: 'Не удалось проверить существующие вопросы. Загрузка не началась.' });
   }
 
-  for(question in questionsArray) {
-	questionType = question.question_type == undefined || question.question_type == null ? '' : '' + question.question_type;
-	answerOptions = getQuestionAnswerOptions(question.question_text);
-	isInputQuestion = isInputQuestionType(questionType);
-	matchPairs = questionType == 'match_item' ? getQuestionMatchPairs(question.match_pairs) : [];
-    existingId = existingMap.GetOptProperty(question.code, null);
-    
+  for (index = 0; index < questions.length; index++) {
+    question = questions[index];
+    code = '' + question.code;
+    location = 'Строка ' + (index + 1) + ', код «' + code + '».';
+    questionType = question.GetOptProperty('question_type');
+    questionType = IsEmptyValue(questionType) ? '' : '' + questionType;
+    matchSource = question.GetOptProperty('match_pairs', '');
+    matchPairs = [];
+
+    if (questionType === 'match_item' && !IsEmptyValue(matchSource)) {
+      matchPairs = getQuestionMatchPairs(matchSource);
+      if (matchPairs.length === 0) {
+        throw HttpError({
+          code: 400,
+          message: 'Проверьте пары соответствий. ' + location
+            + ' Сохранено до остановки: ' + processed + ' из ' + questions.length + '.'
+        });
+      }
+    }
+
     try {
-      if(existingId) {
-        questionDoc =  tools.open_doc(existingId)
-        questionDocTE=questionDoc.TopElem
-		savedAnswerImages = isInputQuestion || questionType == 'match_item' ? [] : saveAnswerImagesByPosition(questionDocTE.answers);
-        questionDocTE.answers.DeleteChildren('true')
-		} else if (questionType == 'match_item') {
-			for(answerIndex = 0; answerIndex < matchPairs.length; answerIndex++) {
-				addMatchItemAnswer(questionDocTE, matchPairs[answerIndex]);
-			}
-		} else {
-        questionDoc=OpenNewDoc('x-local://qti/qti_item.xmd')
-        questionDoc.BindToDb(DefaultDb)
-        questionDocTE=questionDoc.TopElem
-        savedAnswerImages = [];
+      answerOptions = getQuestionAnswerOptions(question.GetOptProperty('question_text', ''));
+      isInputQuestion = isInputQuestionType(questionType);
+      existingId = existingMap.GetOptProperty('code:' + code);
+      savedAnswerImages = [];
+
+      if (existingId) {
+        questionDoc = tools.open_doc(existingId);
+        questionTopElem = questionDoc.TopElem;
+        if (!isInputQuestion && matchPairs.length === 0) {
+          savedAnswerImages = saveAnswerImagesByPosition(questionTopElem.answers);
+        }
+        questionTopElem.answers.DeleteChildren('true');
+      } else {
+        questionDoc = OpenNewDoc('x-local://qti/qti_item.xmd');
+        questionDoc.BindToDb(DefaultDb);
+        questionTopElem = questionDoc.TopElem;
       }
-      questionDocTE.code = question.code
-      questionDocTE.title = question.title
-      questionDocTE.type_id = questionType
-      questionDocTE.question_text = question.question
-      questionDocTE.question_points = question.score
-      questionDocTE.order = question.sequence_responses ? question.sequence_responses : 'Sequential'
-      questionDocTE.duration = question.duration ? question.duration : null
-      questionDocTE.display_correct_answer = question.show_correct_answer ? question.show_correct_answer : 0
-      questionDocTE.comment = question.comment_question ? question.comment_question : ''
-      questionDocTE.feedback_wrong = question.message_incorrect_answer ? question.message_incorrect_answer : ''
-      questionDocTE.feedback_correct = question.message_correct_answer ? question.message_correct_answer : ''
-      questionDocTE.max_attempts_num = question.number_attempts ? question.number_attempts : 1
-      
-      if(question.instruction_question) {
-        questionDocTE.objectives.candidate = question.instruction_question
+
+      questionTopElem.code = code;
+      questionTopElem.title = question.title;
+      questionTopElem.type_id = questionType;
+      questionTopElem.question_text = question.question;
+      questionTopElem.question_points = question.score;
+      questionTopElem.order = question.sequence_responses ? question.sequence_responses : 'Sequential';
+      questionTopElem.duration = question.duration ? question.duration : null;
+      questionTopElem.display_correct_answer = question.show_correct_answer ? question.show_correct_answer : 0;
+      questionTopElem.comment = question.comment_question ? question.comment_question : '';
+      questionTopElem.feedback_wrong = question.message_incorrect_answer ? question.message_incorrect_answer : '';
+      questionTopElem.feedback_correct = question.message_correct_answer ? question.message_correct_answer : '';
+      questionTopElem.max_attempts_num = question.number_attempts ? question.number_attempts : 1;
+
+      if (question.instruction_question) {
+        questionTopElem.objectives.candidate = question.instruction_question;
       }
-      if (isInputQuestion) {
-        if (answerOptions.length == 0) {
-          addInputQuestionAnswer(questionDocTE, questionType, '');
+
+      if (matchPairs.length > 0) {
+        for (answerIndex = 0; answerIndex < matchPairs.length; answerIndex++) {
+          addMatchItemAnswer(questionTopElem, matchPairs[answerIndex]);
+        }
+      } else if (isInputQuestion) {
+        if (answerOptions.length === 0) {
+          addInputQuestionAnswer(questionTopElem, questionType, '');
         } else {
-          for(answerIndex = 0; answerIndex < answerOptions.length; answerIndex++) {
-            addInputQuestionAnswer(questionDocTE, questionType, answerOptions[answerIndex]);
+          for (answerIndex = 0; answerIndex < answerOptions.length; answerIndex++) {
+            addInputQuestionAnswer(questionTopElem, questionType, answerOptions[answerIndex]);
           }
         }
       } else {
-        for(answerIndex = 0; answerIndex < answerOptions.length; answerIndex++) {
-          answerChild = questionDocTE.answers.AddChild();
+        for (answerIndex = 0; answerIndex < answerOptions.length; answerIndex++) {
+          answerChild = questionTopElem.answers.AddChild();
           answerChild.text = answerOptions[answerIndex];
-          answerImage = null;
           if (answerIndex < savedAnswerImages.length) {
             answerImage = savedAnswerImages[answerIndex];
+            if (answerImage !== null) {
+              answerChild.image.name = answerImage.name;
+              answerChild.image.data = answerImage.data;
+              answerChild.image.location = answerImage.location;
+            }
           }
-          if (answerImage !== null && answerImage !== undefined) {
-            answerChild.image.name = answerImage.name;
-            answerChild.image.data = answerImage.data;
-            answerChild.image.location = answerImage.location;
-          }
-          if (questionType == 'order' || StrContains('#' + String(question.numbers_correct_answers) + '#', '#' + String(answerIndex + 1) + '#', false)) {
+          if (questionType === 'order' || StrContains('#' + question.numbers_correct_answers + '#', '#' + (answerIndex + 1) + '#', false)) {
             answerChild.is_correct_answer = true;
           }
         }
       }
 
-      questionDoc.Save()
-      responseObj.counterPersons++
-    } catch (err) {
-      throw err
+      questionDoc.Save();
+      processed++;
+      existingMap.SetProperty('code:' + code, questionDoc.DocID);
+    } catch (error) {
+      log('Сохранение вопроса. ' + location + ' ' + error, 'ERROR');
+      throw HttpError({
+        code: 500,
+        message: 'Не удалось сохранить вопрос. ' + location
+          + ' Сохранено до остановки: ' + processed + ' из ' + questions.length + '.'
+      });
     }
   }
 
-  return responseObj
+  return {
+    success: true,
+    code: 201,
+    message: 'Все вопросы успешно сохранены.',
+    counterPersons: processed
+  };
 }
 
-/**
- * Возвращает только вопросы, впервые созданные в системе за последние сутки.
- * modification_date намеренно не используется: обновление существующего вопроса
- * не должно повторно делать его доступным для добавления в новый тест.
- */
-function getRecentQuestions() {
-  return selectAll(
-    "SELECT i.id, i.code, i.title, i.type_id, i.question_points, " +
-    "CONVERT(varchar(10), d.created, 104) AS creation_date " +
-    "FROM items i " +
-    "INNER JOIN item d ON d.id = i.id " +
-    "WHERE d.created >= DATEADD(hour, -24, GETDATE()) " +
-    "ORDER BY d.created DESC, i.id DESC"
-  );
+function getQuestionDate(body, field, fallback) {
+  var value = body.GetOptProperty(field, '');
+  if (value === '') {
+    return StrXmlDate(fallback, false);
+  }
+
+  var date = OptDate(value);
+  if (date == undefined || StrXmlDate(date, false) != value) {
+    throw HttpError({ code: 400, message: 'Укажите дату в формате ГГГГ-ММ-ДД.' });
+  }
+  return value;
+}
+
+function getRecentQuestions(body) {
+  var today = Date();
+  var firstDay = DateOffset(today, (1 - CONFIG.QUESTION_HISTORY_DAYS) * 86400);
+  var dateFrom = getQuestionDate(body, 'dateFrom', firstDay);
+  var dateTo = getQuestionDate(body, 'dateTo', today);
+
+  if (dateFrom > dateTo) {
+    throw HttpError({ code: 400, message: 'Начальная дата должна быть не позже конечной.' });
+  }
+
+  return selectAll("
+    SELECT i.id, i.code, i.title, i.type_id, i.question_points,
+      CONVERT(varchar(10), d.created, 104) AS creation_date
+    FROM items i
+    INNER JOIN item d ON d.id = i.id
+    WHERE CONVERT(date, d.created) BETWEEN CONVERT(date, " + SqlLiteral(dateFrom) + ", 23)
+      AND CONVERT(date, " + SqlLiteral(dateTo) + ", 23)
+    ORDER BY d.created DESC, i.id DESC
+  ");
 }
 
 /**
@@ -787,9 +889,7 @@ function createAssessment(body) {
   questions = selectAll(
     "SELECT i.id, i.title, i.question_points " +
     "FROM items i " +
-    "INNER JOIN item d ON d.id = i.id " +
     "WHERE i.id IN (" + questionIds.join(',') + ") " +
-    "AND d.created >= DATEADD(hour, -24, GETDATE()) " +
     "ORDER BY i.id DESC"
   );
 
@@ -861,29 +961,27 @@ function createAssessment(body) {
   }
 
   assessmentDoc.Save();
-  publishResult = qti_tools.pulish_assessment(assessmentDoc.DocID);
-
-  if (publishResult === undefined || OptInt(publishResult.error, 1) !== 0) {
-    publishErrorText = 'Неизвестная ошибка публикации.';
-    try {
-      if (publishResult.error_text !== undefined && publishResult.error_text !== '') {
-        publishErrorText = '' + publishResult.error_text;
-      }
-    } catch (publishError) {}
-
+  try {
+    publishResult = qti_tools.pulish_assessment(assessmentDoc.DocID);
+    if (publishResult == undefined || OptInt(publishResult.error, 1) !== 0) {
+      publishErrorText = publishResult == undefined ? 'пустой ответ' : '' + publishResult.error_text;
+      throw new Error(publishErrorText);
+    }
+  } catch (publishError) {
+    log('Публикация теста ' + assessmentDoc.DocID + ': ' + publishError, 'ERROR');
     throw HttpError({
       code: 500,
-      message:
-        'Тест создан, но не опубликован. ID ' + assessmentDoc.DocID + '. ' + publishErrorText
+      message: 'Тест сохранён, но публикация не подтверждена. ID ' + assessmentDoc.DocID + '.'
     });
   }
 
   try {
     setAssessmentCategory(assessmentDoc, CONFIG.ASSESSMENT_CATEGORY_ID);
   } catch (categoryError) {
+    log('Категория теста ' + assessmentDoc.DocID + ': ' + categoryError, 'ERROR');
     throw HttpError({
       code: 500,
-      message: 'Тест создан и опубликован, но не удалось поместить его в целевую категорию. ' + categoryError.message
+      message: 'Тест создан и опубликован. Не удалось поместить его в целевую категорию. ID ' + assessmentDoc.DocID + '.'
     });
   }
 
@@ -901,7 +999,7 @@ function createAssessment(body) {
 function addToGroup(body) {
   var selectedGroup = OptInt(body.currentGroup.id)
   var selectedUser = body.selectedUser
-  var excelData = body.excelObj
+  var excelData = getExcelRows(body)
 
   var responseObj = {
     success: true,
@@ -912,11 +1010,13 @@ function addToGroup(body) {
     dublicatePersons: []
   }
 
-  gr = tools.open_doc(selectedGroup)
+  var persons = findRightPersons(excelData, responseObj, false);
+  var gr = tools.open_doc(selectedGroup);
+  var rightPerson;
 
-  if(excelData.length > 0) {
+  if (excelData.length > 0) {
     for(var i = 0; i < excelData.length; i++) {
-      rightPerson = findRightPerson(excelData[i], responseObj, false);
+      rightPerson = persons[i];
   
       if (rightPerson === null) {
         continue;
@@ -965,7 +1065,7 @@ function deletePersonFromGroup(body) {
     groupDoc.Save()
 
     if (responseObj.notProcessed.length > 0) {
-      responseObj.success = true
+      responseObj.success = false
       responseObj.code = 101
       responseObj.message = "Удалено " + responseObj.counterPersons + " из " + personsArray.length + " сотрудников, есть ошибки"
     }
@@ -973,7 +1073,7 @@ function deletePersonFromGroup(body) {
     responseObj.success = false
     responseObj.code = 500
     responseObj.message = "Ошибка при выполнении операции"
-    responseObj.error = error.message
+    log('Удаление сотрудников из группы: ' + error, 'ERROR');
   }
   return responseObj
 }
@@ -1008,7 +1108,7 @@ function moveToGroup(body) {
     targetGroupDoc.Save()
 
     if (responseObj.notProcessed.length > 0) {
-      responseObj.success = true
+      responseObj.success = false
       responseObj.code = 101
       responseObj.message = "Перемещено " + responseObj.counterPersons + " из " + personsArray.length + " сотрудников, есть ошибки"
     }
@@ -1016,8 +1116,7 @@ function moveToGroup(body) {
     responseObj.success = false
     responseObj.code = 500
     responseObj.message = "Ошибка при выполнении операции или открытии документа"
-    responseObj.error = error.message
-    log(responseObj)
+    log('Перемещение сотрудников между группами: ' + error, 'ERROR');
   }
   return responseObj
 }
@@ -1057,29 +1156,32 @@ function installLeader(body) {
       tools.common_filling('collaborator', leadId, selectedLeadId)
       leadId.boss_type_id = bossTypeId
       docCollaborator.Save()
+      responseObj.counterPersons++
     }
 
   } catch (error) {
     responseObj.success = false
     responseObj.code = 500
     responseObj.message = "Ошибка при выполнении операции или открытии документа"
-    responseObj.error = error.message
-    log(responseObj)
+    log('Установка руководителя группы: ' + error, 'ERROR');
   }
 
   return responseObj
 }
 
 function rewardsUpdate(body) {
-  var excelData = body.excelObj
+  var excelData = getExcelRows(body)
   var resultObj = {
     counterPersons: 0,
     notFoundPersons: [],
     dublicatePersons: []
   }
 
-  for(var i = 0; i < excelData.length; i++) {
-    rightPerson = findRightPerson(excelData[i], resultObj, false);
+  var persons = findRightPersons(excelData, resultObj, false);
+  var rightPerson;
+
+  for (var i = 0; i < excelData.length; i++) {
+    rightPerson = persons[i];
 
     if (rightPerson === null) {
       continue;
@@ -1102,15 +1204,18 @@ function rewardsUpdate(body) {
 }
 
 function mentorsProfileUpdate(body) {
-  var excelData = body.excelObj
+  var excelData = getExcelRows(body)
   var resultObj = {
     counterPersons: 0,
     notFoundPersons: [],
     dublicatePersons: []
   }
 
-  for(var i = 0; i < excelData.length; i++) {
-    rightPerson = findRightPerson(excelData[i], resultObj, false);
+  var persons = findRightPersons(excelData, resultObj, false);
+  var rightPerson;
+
+  for (var i = 0; i < excelData.length; i++) {
+    rightPerson = persons[i];
 
     if (rightPerson === null) {
       continue;
@@ -1126,7 +1231,7 @@ function mentorsProfileUpdate(body) {
 }
 
 function checkMentorsData(body) {
-  var excelData = body.excelObj
+  var excelData = getExcelRows(body)
   var resultObj = {
     success: true,
     code: 200,
@@ -1137,11 +1242,16 @@ function checkMentorsData(body) {
     rows: []
   }
   var conditions = [];
+  var oMentor;
 
-  for(oMentor in excelData) {
+  if (excelData.length === 0) {
+    return resultObj;
+  }
+
+  for (oMentor in excelData) {
     conditions.push(
-      "(c.fullname = '" + oMentor.mentor + 
-      "' AND c.position_name = '" + oMentor.mentor_position_name + "')"
+      "(c.fullname = " + sqlText(oMentor.mentor) +
+      " AND c.position_name = " + sqlText(oMentor.mentor_position_name) + ")"
     );
   }
 
@@ -1165,7 +1275,8 @@ function checkMentorsData(body) {
     var mentorsData = selectAll(sqlStr)
 
   } catch (error) {
-    log(error.message, 'Ошибка запроса')
+    log('Запрос данных наставников: ' + error, 'ERROR');
+    throw HttpError({ code: 500, message: 'Не удалось получить данные наставников.' });
   }
 
   try {
@@ -1190,7 +1301,8 @@ function checkMentorsData(body) {
     }
 
   } catch (error) {
-    log(error.message, "Ошибка в поиске не найденных сотрудников")
+    log('Сопоставление наставников: ' + error, 'ERROR');
+    throw HttpError({ code: 500, message: 'Не удалось сопоставить данные наставников.' });
   }
 
   resultObj.rows = mentorsData;
@@ -1210,7 +1322,7 @@ function assignAdaptation(body) {
     haventPosDate: []
   }
   var aProgramChoice = ["position_common", "position_family", "subdivision_group"]
-  var excelData = body.excelObj
+  var excelData = getExcelRows(body)
   var xarrCollaborators = []
   var xarrPositions = new Array();
   var xarrPositionCommons = new Array();
@@ -1304,13 +1416,19 @@ function assignAdaptation(body) {
     return query;
   }
 
-  for (el in excelData) {
-    rightPerson = findRightPerson(el, resultObj, true);
+  var persons = findRightPersons(excelData, resultObj, true);
+  var rightPerson;
+
+  for (rightPerson in persons) {
 
     if (rightPerson === null) {
       continue;
     }
-    xarrCollaborators.push(rightPerson)
+    xarrCollaborators.push(rightPerson);
+  }
+
+  if (xarrCollaborators.length === 0) {
+    return resultObj;
   }
 
   if (ArrayOptFind(aProgramChoice, "This == 'position_common' || This == 'position_family'") != undefined) {
@@ -1846,86 +1964,98 @@ function assignAdaptation(body) {
   return resultObj
 }
 
-function dataReducer(body) {
-  var selectedAction = body.selectedAction.value
+function dataReducer(body, userId) {
+  var selectedAction = body.GetOptProperty('selectedAction');
+  var action = ObjectType(selectedAction) === 'JsObject' ? selectedAction.GetOptProperty('value', '') : '';
 
-  try {
-    switch(selectedAction) {
-      case 'getCourses': return assignCourses(body); break;
-      case 'getAssessments': return assignAssessments(body); break;
-      case 'getGroups': return addToGroup(body); break;
-      default:
-        Response.SetRespStatus(400, '');
-        Response.Write('{"error":"unknown action"}');
-    }
-  } catch (error) {
-    log("Ошибка в редьюсере: " + error)
-  }
-
-}
-
-function handler(body, method) {
-  try {
-    switch (method) {
-      case 'getCourses': return getCourses(); break;
-      case 'getAssessments': return getAssessments(); break;
-      case 'getGroups': return getGroups(); break;
-      case 'getCollaborators': return getCollaborators(body); break;
-      case 'addToGroup': return addToGroup(body); break;
-      case 'deletePersonFromGroup': return deletePersonFromGroup(body); break;
-      case 'moveToGroup': return moveToGroup(body); break;
-      case 'installLeader': return installLeader(body); break;
-      case 'getPersonsGroup': return getPersonsGroup(body); break;
-      case 'dataReducer': return dataReducer(body); break;
-      case 'checkUserRole': return checkUserRole(); break;
-      case 'rewardsUpdate': return rewardsUpdate(body); break;
-      case 'mentorsProfileUpdate': return mentorsProfileUpdate(body); break;
-      case 'checkMentorsData': return checkMentorsData(body); break;
-      case 'assignAdaptation': return assignAdaptation(body); break;
-      case 'uploadingQuestions': return uploadingQuestions(body); break;
-      case 'getRecentQuestions': return getRecentQuestions(); break;
-      case 'createAssessment': return createAssessment(body); break;
-      default:
-        Response.SetRespStatus(400, '');
-        Response.Write('{"error":"unknown action"}');
-    }
-  }
-  catch (err) {
-    log("Ошибка в обработчике actions: " + err.message);
-    throw err
+  switch (action) {
+    case 'getCourses':
+    case 'getAssessments':
+      requireSectionAccess(userId, 1);
+      return assignTraining(body, action === 'getAssessments');
+    case 'getGroups':
+      requireSectionAccess(userId, 2);
+      return addToGroup(body);
+    default:
+      throw HttpError({ code: 400, message: 'Выберите действие из списка.' });
   }
 }
+
+function handler(body, method, userId) {
+  if (method === 'checkUserRole') {
+    return checkUserRole(userId);
+  }
+  if (method === 'dataReducer') {
+    return dataReducer(body, userId);
+  }
+
+  var sectionId = CONFIG.METHOD_SECTIONS.GetOptProperty(method, 0);
+  if (!sectionId) {
+    throw HttpError({ code: 400, message: 'Неизвестный метод запроса.' });
+  }
+  requireSectionAccess(userId, sectionId);
+
+  switch (method) {
+    case 'getCourses': return getCourses();
+    case 'getAssessments': return getAssessments();
+    case 'getGroups': return getGroups();
+    case 'getCollaborators': return getCollaborators(body);
+    case 'addToGroup': return addToGroup(body);
+    case 'deletePersonFromGroup': return deletePersonFromGroup(body);
+    case 'moveToGroup': return moveToGroup(body);
+    case 'installLeader': return installLeader(body);
+    case 'getPersonsGroup': return getPersonsGroup(body);
+    case 'rewardsUpdate': return rewardsUpdate(body);
+    case 'mentorsProfileUpdate': return mentorsProfileUpdate(body);
+    case 'checkMentorsData': return checkMentorsData(body);
+    case 'assignAdaptation': return assignAdaptation(body);
+    case 'uploadingQuestions': return uploadingQuestions(body);
+    case 'getRecentQuestions': return getRecentQuestions(body);
+    case 'createAssessment': return createAssessment(body);
+  }
+}
+
 function main(req, res) {
-
-  if(req.Method === 'OPTIONS') {
-    req.SetRespStatus(204, '')
-    res.Write('')
-    return
+  if (req.Method === 'OPTIONS') {
+    req.SetRespStatus(204, '');
+    return;
   }
+
+  var method = req.Query.GetOptProperty('method', '');
+  var body = {};
+  var userId;
 
   try {
-    var body = tools.read_object(req.Body);
-    var method = req.Query.GetOptProperty("method", "");
-
-    if (method === undefined) {
-      throw HttpError({
-        code: 400,
-        message: "unknown method"
-      });
+    userId = OptInt(req.Session.Env.curUserID, 0);
+    if (userId === 0) {
+      throw HttpError({ code: 401, message: 'Войдите в систему, чтобы продолжить.' });
     }
-    var payload = handler(body, method);
-    res.Write(tools.object_to_text(payload, "json"));
-  }
-  catch (error) {
-    var errorObject = tools.read_object(error);
-    Request.RespContentType = "application/json";
-    Request.SetRespStatus(errorObject.GetOptProperty("code", 500), "");
-    Response.Write(tools.object_to_text({
+
+    if (!IsEmptyValue(req.Body)) {
+      try {
+        body = ParseJson(req.Body);
+      } catch (parseError) {
+        throw HttpError({ code: 400, message: 'Не удалось прочитать данные запроса.' });
+      }
+      if (ObjectType(body) !== 'JsObject') {
+        throw HttpError({ code: 400, message: 'Некорректный формат данных запроса.' });
+      }
+    }
+
+    res.Write(tools.object_to_text(handler(body, method, userId), 'json'));
+  } catch (error) {
+    if (responseError == undefined) {
+      log('Метод ' + method + ': ' + error, 'ERROR');
+      responseError = { code: 500, message: 'Внутренняя ошибка сервера.' };
+    }
+    req.SetRespStatus(responseError.code, '');
+    res.Write(tools.object_to_text({
       success: false,
-      code: errorObject.GetOptProperty("code", 500),
-      message: String(errorObject.message)
+      code: responseError.code,
+      message: responseError.message
     }, 'json'));
   }
 }
+
 main(Request, Response);
 %>

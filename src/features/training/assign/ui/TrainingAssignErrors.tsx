@@ -42,6 +42,16 @@ export const TrainingAssignErrors = ({ data, className }: Props) => {
 					/>
 				</div>
 			)}
+
+			{!!data.failedPersons?.length && (
+				<div>
+					Не удалось назначить:
+					<ExcelPreviewTable
+						data={data.failedPersons}
+						columnMap={trainingAssignColumnMap}
+					/>
+				</div>
+			)}
 		</div>
 	)
 }

@@ -18,6 +18,7 @@ import {
 	TextField,
 	Typography
 } from '@mui/material'
+import dayjs from 'dayjs'
 import { enqueueSnackbar } from 'notistack'
 import { MdAdd, MdExpandMore } from 'react-icons/md'
 
@@ -25,7 +26,11 @@ import { getApiErrorMessage } from '@/shared/api/types'
 import { Preloader } from '@/shared/ui/preloader'
 
 import { useCreateAssessment, useRecentQuestions } from '../model/queries'
-import type { AssessmentSection, CreateAssessmentForm } from '../model/types'
+import type {
+	AssessmentSection,
+	CreateAssessmentForm,
+	QuestionDateRange
+} from '../model/types'
 
 import { AssessmentSectionCard } from './AssessmentSectionCard'
 import styles from './createAssessment.module.scss'
@@ -60,6 +65,14 @@ const createSection = (number: number): AssessmentSection => ({
 
 const createInitialSections = () => [createSection(1)]
 
+const createInitialQuestionDates = (): QuestionDateRange => {
+	const today = dayjs()
+	return {
+		dateFrom: today.subtract(4, 'day').format('YYYY-MM-DD'),
+		dateTo: today.format('YYYY-MM-DD')
+	}
+}
+
 const normalizeAssessmentCode = (value: string) =>
 	value.replace(/[^a-zA-Z0-9_-]/g, '')
 
@@ -69,12 +82,15 @@ export const CreateAssessmentWidget = () => {
 	const [sections, setSections] = useState<AssessmentSection[]>(
 		createInitialSections
 	)
+	const [questionDates, setQuestionDates] = useState(createInitialQuestionDates)
+	const { dateFrom, dateTo } = questionDates
+	const areQuestionDatesValid = Boolean(dateFrom && dateTo && dateFrom <= dateTo)
 	const {
 		data: questions = [],
 		isLoading: isQuestionsLoading,
 		isError: isQuestionsError,
 		error: questionsError
-	} = useRecentQuestions()
+	} = useRecentQuestions(questionDates, areQuestionDatesValid)
 	const { mutateAsync: createAssessment, isPending: isCreating } =
 		useCreateAssessment()
 
@@ -434,8 +450,7 @@ export const CreateAssessmentWidget = () => {
 					<Box>
 						<Typography variant='h6'>Разделы теста</Typography>
 						<Typography color='text.secondary' variant='body2'>
-							Вопросы доступны только из загрузок за последние 24 часа. Вопрос
-							можно переносить между разделами.
+							Вопрос можно переносить между разделами.
 						</Typography>
 						<Typography color='text.secondary' variant='body2'>
 							Всего назначено вопросов: {selectedQuestionsCount}
@@ -453,6 +468,41 @@ export const CreateAssessmentWidget = () => {
 				<Alert severity='info' sx={{ mb: 2 }}>
 					После создания тест будет автоматически опубликован.
 				</Alert>
+
+				<Stack spacing={1} sx={{ mb: 2 }}>
+					<Typography variant='subtitle2'>Дата создания вопросов</Typography>
+					<Stack direction={{ xs: 'column', sm: 'row' }} spacing={2}>
+						<TextField
+							label='С'
+							type='date'
+							size='small'
+							value={dateFrom}
+							onChange={event => {
+								const value = event.target.value
+								setQuestionDates(previous => ({ ...previous, dateFrom: value }))
+							}}
+							slotProps={{ inputLabel: { shrink: true } }}
+						/>
+						<TextField
+							label='По'
+							type='date'
+							size='small'
+							value={dateTo}
+							onChange={event => {
+								const value = event.target.value
+								setQuestionDates(previous => ({ ...previous, dateTo: value }))
+							}}
+							slotProps={{ inputLabel: { shrink: true } }}
+						/>
+					</Stack>
+					{!areQuestionDatesValid && (
+						<Typography variant='body2' color='error'>
+							{dateFrom && dateTo
+								? 'Начальная дата должна быть не позже конечной.'
+								: 'Укажите начало и конец периода.'}
+						</Typography>
+					)}
+				</Stack>
 
 				{isQuestionsError ? (
 					<Alert severity='error'>

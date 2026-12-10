@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react'
 import { Box, Button, Typography } from '@mui/material'
 import { enqueueSnackbar } from 'notistack'
 
+import { getApiErrorMessage } from '@/shared/api/types'
 import type { ExcelRow } from '@/shared/lib/excel'
 import { ExcelTemplateDownloadButton } from '@/shared/ui/excelFlow'
 import { ExcelPreviewTable } from '@/shared/ui/excelPreviewTable'
@@ -47,6 +48,7 @@ export const TrainingAssignWidget = ({
 	const {
 		mutateAsync: assignTraining,
 		data,
+		reset,
 		isPending: isLoading
 	} = useAssignTraining()
 	const { currentObj, excelObj, selectedAction, time } = state
@@ -80,22 +82,28 @@ export const TrainingAssignWidget = ({
 			const hasErrors =
 				(res.notFoundPersons?.length ?? 0) > 0 ||
 				(res.dublicatePersons?.length ?? 0) > 0 ||
-				(res.prevAssign?.length ?? 0) > 0
+				(res.failedPersons?.length ?? 0) > 0
+			const alreadyAssigned = res.prevAssign?.length ?? 0
 
-			if (hasErrors) {
+			if (hasErrors || alreadyAssigned > 0) {
+				const message = [
+					`Назначено: ${res.counterPersons ?? 0} из ${excelObj.length}.`,
+					alreadyAssigned > 0 ? `Назначено ранее: ${alreadyAssigned}.` : '',
+					hasErrors ? 'Проверьте строки под таблицей.' : ''
+				].filter(Boolean).join(' ')
 				enqueueSnackbar(
-					`Обработано ${res.counterPersons} из ${excelObj.length} записей. Есть ошибки.`,
-					{ variant: 'warning', style: { fontSize: '14px' } }
+					message,
+					{ variant: hasErrors ? 'warning' : 'info', style: { fontSize: '14px' } }
 				)
 				return
 			}
 
-			enqueueSnackbar('Все записи успешно обработаны!', {
+			enqueueSnackbar(`Назначено: ${res.counterPersons ?? 0} из ${excelObj.length}.`, {
 				variant: 'success',
 				style: { fontSize: '14px' }
 			})
 		} catch (error) {
-			enqueueSnackbar('Произошла ошибка, попробуйте позже', {
+			enqueueSnackbar(getApiErrorMessage(error) || 'Не удалось назначить обучение.', {
 				variant: 'error',
 				style: { fontSize: '14px' }
 			})
@@ -133,9 +141,10 @@ export const TrainingAssignWidget = ({
 					<CurrentItemSelect
 						method={selectedAction.value}
 						value={currentObj}
-						onChange={opt =>
+						onChange={opt => {
+							reset()
 							setState(previous => ({ ...previous, currentObj: opt }))
-						}
+						}}
 					/>
 				)}
 
@@ -159,9 +168,10 @@ export const TrainingAssignWidget = ({
 						variant='text'
 						component='span'
 						sx={{ fontSize: '12px' }}
-						onClick={() =>
+						onClick={() => {
+							reset()
 							setState(previous => ({ ...previous, excelObj: [] }))
-						}
+						}}
 					>
 						Очистить таблицу
 					</Button>

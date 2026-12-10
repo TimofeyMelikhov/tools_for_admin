@@ -1,6 +1,7 @@
 import { Box, Typography } from '@mui/material'
 import { enqueueSnackbar } from 'notistack'
 
+import { getApiErrorMessage } from '@/shared/api/types'
 import { Preloader } from '@/shared/ui/preloader'
 
 import { ErrorsSection } from './ErrorsSection'
@@ -53,12 +54,20 @@ export const ExcelFlow = <TRes extends ExcelFlowResult>(
 				return
 			}
 
+			if (res?.success === false) {
+				enqueueSnackbar(res.message || texts.errorToast, {
+					variant: 'error',
+					style: { fontSize: '14px' }
+				})
+				return
+			}
+
 			enqueueSnackbar(texts.successToast, {
 				variant: 'success',
 				style: { fontSize: '14px' }
 			})
 		} catch (e) {
-			enqueueSnackbar(texts.errorToast, {
+			enqueueSnackbar(getApiErrorMessage(e) || texts.errorToast, {
 				variant: 'error',
 				style: { fontSize: '14px' }
 			})

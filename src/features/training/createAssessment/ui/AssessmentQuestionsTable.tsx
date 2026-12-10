@@ -55,15 +55,16 @@ export const AssessmentQuestionsTable = ({
 	)
 
 	const handleSelectionChange = (selectionModel: GridRowSelectionModel) => {
-		const selectedIds = selectionModel.ids
+		const visibleIds = new Set(questions.map(question => question.id))
+		const previouslySelected = selectedQuestionIds.filter(
+			id => !visibleIds.has(id) && selectionModel.ids.has(id)
+		)
 		onSelectedQuestionIdsChange(
-			questions
-				.filter(question =>
-					selectionModel.type === 'exclude'
-						? !selectedIds.has(question.id)
-						: selectedIds.has(question.id)
-				)
-				.map(question => question.id)
+			previouslySelected.concat(
+				questions
+					.filter(question => selectionModel.ids.has(question.id))
+					.map(question => question.id)
+			)
 		)
 	}
 
@@ -74,6 +75,8 @@ export const AssessmentQuestionsTable = ({
 				columns={columns}
 				getRowId={row => row.id}
 				checkboxSelection
+				disableRowSelectionExcludeModel
+				keepNonExistentRowsSelected
 				rowSelectionModel={rowSelectionModel}
 				onRowSelectionModelChange={handleSelectionChange}
 				initialState={{

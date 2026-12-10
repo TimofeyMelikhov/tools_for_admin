@@ -1,69 +1,32 @@
-# React + TypeScript + Vite
+# Инструменты администратора
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+Приложение WebSoft HCM для управления обучением, группами, адаптацией и наставниками. Маршрут портала — `/_wt/adminTool`.
 
-Currently, two official plugins are available:
+## Настройка
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Babel](https://babeljs.io/) for Fast Refresh
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/) for Fast Refresh
+В локальном `.env` задайте относительный адрес API и ID серверного шаблона WebSoft.
 
-## Expanding the ESLint configuration
-
-If you are developing a production application, we recommend updating the configuration to enable type-aware lint rules:
-
-```js
-export default tseslint.config([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-
-      // Remove tseslint.configs.recommended and replace with this
-      ...tseslint.configs.recommendedTypeChecked,
-      // Alternatively, use this for stricter rules
-      ...tseslint.configs.strictTypeChecked,
-      // Optionally, add this for stylistic rules
-      ...tseslint.configs.stylisticTypeChecked,
-
-      // Other configs...
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
+```dotenv
+VITE_API_BASE_URL=/custom_web_template.html
+VITE_BASE_URL_OBJECT_ID=<id шаблона>
 ```
 
-You can also install [eslint-plugin-react-x](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-x) and [eslint-plugin-react-dom](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-dom) for React-specific lint rules:
+Если ID различаются между средами, используйте `.env.development` и `.env.production`. Для локального Vite сервер API должен быть доступен по тому же origin. Маршрутизация dev-среды настраивается вне проекта.
 
-```js
-// eslint.config.js
-import reactX from 'eslint-plugin-react-x'
-import reactDom from 'eslint-plugin-react-dom'
+Настройки серверной части находятся в `CONFIG` файла [tolls_backend.js](tolls_backend.js). Группы доступа и категории для списков курсов, тестов и групп задаются в параметрах карточки серверного шаблона.
 
-export default tseslint.config([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-      // Enable lint rules for React
-      reactX.configs['recommended-typescript'],
-      // Enable lint rules for React DOM
-      reactDom.configs.recommended,
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
+В разделе создания теста таблица по умолчанию показывает вопросы, созданные сегодня и за четыре предыдущих дня. Диапазон можно изменить. Выбранные вопросы сохраняются при смене периода.
+
+## Запуск и проверка
+
+```powershell
+npm.cmd ci
+npm.cmd run dev
+npm.cmd run lint
+npm.cmd test
+npm.cmd run build
 ```
+
+## Публикация в WebSoft
+
+Сборка создаёт `dist/index.html` и `dist/assets/`. Для публикации подготовьте ZIP с одной корневой папкой `tools_for_admin/`, в которой лежит `dist/`, и загрузите через `/_wt/project_release_console`. Серверную часть обновите в шаблоне WebSoft из файла [tolls_backend.js](tolls_backend.js).

@@ -1,4 +1,7 @@
+import { Alert } from '@mui/material'
 import Select, { type StylesConfig } from 'react-select'
+
+import { getApiErrorMessage } from '@/shared/api/types'
 
 import type { UploadListItem } from '../model/types'
 import { useCurrentList } from '../model/queries'
@@ -10,7 +13,7 @@ type Props = {
 }
 
 export const CurrentItemSelect = ({ method, value, onChange }: Props) => {
-	const { data, isLoading } = useCurrentList(method)
+	const { data, isLoading, isError, error } = useCurrentList(method)
 
 	const selectStyles: StylesConfig<UploadListItem, false> = {
 		container: base => ({
@@ -25,6 +28,14 @@ export const CurrentItemSelect = ({ method, value, onChange }: Props) => {
 		})
 	}
 
+	if (isError) {
+		return (
+			<Alert severity='error'>
+				{getApiErrorMessage(error) || 'Не удалось загрузить список для назначения.'}
+			</Alert>
+		)
+	}
+
 	return (
 		<Select
 			options={data ?? []}
@@ -33,6 +44,7 @@ export const CurrentItemSelect = ({ method, value, onChange }: Props) => {
 			onChange={option => onChange(option ?? null)}
 			value={value}
 			placeholder='Выберите элемент'
+			noOptionsMessage={() => data?.length ? 'Ничего не найдено' : 'Нет объектов для назначения'}
 			isLoading={isLoading}
 			isClearable
 			isDisabled={isLoading}

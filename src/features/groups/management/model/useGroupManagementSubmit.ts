@@ -3,6 +3,8 @@ import type { Dispatch, SetStateAction } from 'react'
 
 import { enqueueSnackbar } from 'notistack'
 
+import { getApiErrorMessage } from '@/shared/api/types'
+
 import { operationConfig } from './constants'
 import { getGroupOperationValidationError } from './groupOperationValidation'
 import { useManageGroup } from './queries'
@@ -68,12 +70,10 @@ export const useGroupManagementSubmit = ({
 			})
 
 			if (!result.success) {
-				if (result.code === 101) {
-					enqueueSnackbar(result.message, {
-						variant: 'warning',
-						style: { fontSize: '14px' }
-					})
-				}
+				enqueueSnackbar(result.message || 'Не удалось выполнить операцию с группой.', {
+					variant: result.code === 101 ? 'warning' : 'error',
+					style: { fontSize: '14px' }
+				})
 				return
 			}
 
@@ -102,7 +102,7 @@ export const useGroupManagementSubmit = ({
 				style: { fontSize: '14px' }
 			})
 		} catch (error) {
-			enqueueSnackbar('Произошла ошибка, попробуйте позже', {
+			enqueueSnackbar(getApiErrorMessage(error) || 'Не удалось выполнить операцию с группой.', {
 				variant: 'error',
 				style: { fontSize: '14px' }
 			})

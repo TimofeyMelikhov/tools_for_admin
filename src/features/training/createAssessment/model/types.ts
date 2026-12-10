@@ -13,6 +13,11 @@ export type AssessmentQuestion = {
 	creation_date: string
 }
 
+export type QuestionDateRange = {
+	dateFrom: string
+	dateTo: string
+}
+
 export type CreateAssessmentForm = {
 	code: string
 	title: string

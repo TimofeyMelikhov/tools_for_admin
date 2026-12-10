@@ -13,6 +13,7 @@ export type ExcelOperationResponse = ApiResult<{
 	notFoundPersons?: ExcelRow[]
 	dublicatePersons?: Person[]
 	prevAssign?: ExcelRow[]
+	failedPersons?: ExcelRow[]
 }>
 
 export interface MenuResponse {
