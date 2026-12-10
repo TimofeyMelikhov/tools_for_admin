@@ -1,7 +1,11 @@
 import type { ExcelOperationResponse } from '@/shared/api/types'
+import { excelRowNumberColumn } from '@/shared/lib/excel'
+import { ExcelRetryNotice } from '@/shared/ui/excelFlow'
 import { ExcelPreviewTable } from '@/shared/ui/excelPreviewTable'
 
 import { trainingAssignColumnMap } from '../model/excelMapping'
+
+const errorColumns = [excelRowNumberColumn, ...trainingAssignColumnMap]
 
 type Props = {
 	data?: ExcelOperationResponse
@@ -13,22 +17,23 @@ export const TrainingAssignErrors = ({ data, className }: Props) => {
 
 	return (
 		<div className={className}>
+			<ExcelRetryNotice retry={data.retry} />
 			{!!data.dublicatePersons?.length && (
 				<div>
-					Дубликаты в системе:
+					Найдено несколько сотрудников с такими данными
 					<ExcelPreviewTable
 						data={data.dublicatePersons}
-						columnMap={trainingAssignColumnMap}
+						columnMap={errorColumns}
 					/>
 				</div>
 			)}
 
 			{!!data.notFoundPersons?.length && (
 				<div>
-					Не найденные сотрудники:
+					Сотрудники не найдены
 					<ExcelPreviewTable
 						data={data?.notFoundPersons ?? []}
-						columnMap={trainingAssignColumnMap}
+						columnMap={errorColumns}
 					/>
 				</div>
 			)}
@@ -38,7 +43,7 @@ export const TrainingAssignErrors = ({ data, className }: Props) => {
 					Были назначены ранее:
 					<ExcelPreviewTable
 						data={data?.prevAssign ?? []}
-						columnMap={trainingAssignColumnMap}
+						columnMap={errorColumns}
 					/>
 				</div>
 			)}
@@ -48,7 +53,7 @@ export const TrainingAssignErrors = ({ data, className }: Props) => {
 					Не удалось назначить:
 					<ExcelPreviewTable
 						data={data.failedPersons}
-						columnMap={trainingAssignColumnMap}
+						columnMap={errorColumns}
 					/>
 				</div>
 			)}

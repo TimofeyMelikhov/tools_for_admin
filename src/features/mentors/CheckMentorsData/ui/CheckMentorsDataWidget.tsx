@@ -1,13 +1,23 @@
 import { currentDate } from '@/shared/lib/dateFormatter'
+import type { ColumnMap } from '@/shared/lib/excel'
 import { DownloadExcelButton } from '@/shared/ui/downloadExcelButton'
 import { ExcelFlow } from '@/shared/ui/excelFlow'
 import { ExcelPreviewTable } from '@/shared/ui/excelPreviewTable'
 
+import { getMentorOperationFeedback } from '../../model/mentorOperationResult'
+import { MentorImportResult } from '../../ui/MentorImportResult'
 import { mentorProfileColumnMap } from '../model/excelMapping'
+import { mergeMentoringRows } from '../model/mergeMentoringRows'
 import { mentorCheckResultColumnMap } from '../model/mentorCheckResultColumnMap'
 import { useMentorsCheckData } from '../model/useMentorsCheckData'
 
-import styles from './checkMentorsData.module.scss'
+import styles from './CheckMentorsData.module.scss'
+
+const completedLabel = 'Наставники найдены в строках'
+const checkInputColumns: ColumnMap = [
+	['Наставник', 'mentor'],
+	['Должность наставника', 'mentor_position_name']
+]
 
 const mentorsCheckFlowConfig = {
 	columnMap: mentorProfileColumnMap,
@@ -16,9 +26,8 @@ const mentorsCheckFlowConfig = {
 		previewTitle: 'Исходный файл:',
 		clearButton: 'Очистить таблицу',
 		submitButton: 'Получить данные',
-		successToast: 'Все записи успешно обработаны!',
-		errorToast: 'Произошла ошибка, попробуйте позже',
-		notFoundTitle: 'Не найденные наставники:'
+		successToast: 'Проверка данных завершена.',
+		errorToast: 'Не удалось получить результат проверки данных наставников.'
 	},
 	classes: {
 		container: styles.container,
@@ -35,13 +44,8 @@ export const CheckMentorsDataWidget = () => {
 		excelLength,
 		isLoading,
 		onExcelParsed,
-		mergeMentoringRows,
 		submit
 	} = useMentorsCheckData()
-
-	const rows = data?.rows?.length
-		? mergeMentoringRows(excelData, data.rows)
-		: []
 
 	return (
 		<div className={styles.container}>
@@ -54,29 +58,33 @@ export const CheckMentorsDataWidget = () => {
 				onExcelParsed={onExcelParsed}
 				onClear={clearExcel}
 				onSubmit={submit}
-			/>
+				getResultFeedback={result => getMentorOperationFeedback(result, completedLabel)}
+				renderErrors={result => {
+					if (!result) return null
+					const rows = mergeMentoringRows(excelData, result)
 
-			{!!rows.length && (
-				<div className={styles.resultBlock}>
-					<div className={styles.resultTitle}>Результат проверки:</div>
-					<ExcelPreviewTable
-						data={rows}
-						columnMap={mentorCheckResultColumnMap}
-					/>
-					<div className={styles.excelButton}>
-						<DownloadExcelButton
-							buttonText='Скачать Excel'
-							fileName={`Результат проверки наставников ${currentDate()}`}
-							data={rows}
-							columnMap={mentorCheckResultColumnMap}
-							sheetName='Результат'
-							variant='contained'
-							size='small'
-							disabled={isLoading || rows.length === 0}
-						/>
-					</div>
-				</div>
-			)}
+					return (
+						<>
+							<MentorImportResult result={result} completedLabel={completedLabel} inputColumns={checkInputColumns} />
+							<div className={styles.resultBlock}>
+								<div className={styles.resultTitle}>Результат проверки</div>
+								<ExcelPreviewTable data={rows} columnMap={mentorCheckResultColumnMap} />
+								<div className={styles.excelButton}>
+									<DownloadExcelButton
+										buttonText='Скачать Excel'
+										fileName={`Результат проверки наставников ${currentDate()}`}
+										data={rows}
+										columnMap={mentorCheckResultColumnMap}
+										sheetName='Результат'
+										variant='contained'
+										size='small'
+									/>
+								</div>
+							</div>
+						</>
+					)
+				}}
+			/>
 		</div>
 	)
 }

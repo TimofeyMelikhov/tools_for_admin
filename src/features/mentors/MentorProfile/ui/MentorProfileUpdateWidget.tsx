@@ -3,7 +3,11 @@ import { useMentorProfileUpdate } from '@/features/mentors/MentorProfile/model/u
 
 import { ExcelFlow } from '@/shared/ui/excelFlow'
 
+import { getMentorOperationFeedback } from '../../model/mentorOperationResult'
+import { MentorImportResult } from '../../ui/MentorImportResult'
 import styles from './mentorProfile.module.scss'
+
+const completedLabel = 'Профили обновлены в строках'
 
 const mentorProfileFlowConfig = {
 	columnMap: mentorProfileColumnMap,
@@ -12,8 +16,8 @@ const mentorProfileFlowConfig = {
 		previewTitle: 'Превью данных файла:',
 		clearButton: 'Очистить таблицу',
 		submitButton: 'Установить дату',
-		successToast: 'Все записи успешно обработаны!',
-		errorToast: 'Произошла ошибка, попробуйте позже'
+		successToast: 'Обновление профилей завершено.',
+		errorToast: 'Не удалось получить результат обновления профилей.'
 	},
 	classes: {
 		container: styles.container,
@@ -43,6 +47,10 @@ export const MentorProfileUpdateWidget = () => {
 			onExcelParsed={onExcelParsed}
 			onClear={clearExcel}
 			onSubmit={submit}
+			getResultFeedback={result => getMentorOperationFeedback(result, completedLabel)}
+			renderErrors={result => (
+				<MentorImportResult result={result} completedLabel={completedLabel} inputColumns={mentorProfileColumnMap} />
+			)}
 		/>
 	)
 }

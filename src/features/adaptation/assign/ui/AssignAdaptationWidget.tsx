@@ -1,10 +1,9 @@
-import { useState } from 'react'
-
 import { assignAdaptationColumnMap } from '@/features/adaptation/assign/model/excelMapping'
 import { useAssignAdaptation } from '@/features/adaptation/assign/model/useAssignAdaptation'
 
 import { ExcelFlow } from '@/shared/ui/excelFlow'
 
+import { getAdaptationFeedback } from '../model/resultFeedback'
 import { AssignAdaptationErrors } from './AssignAdaptationErrors'
 import { DateControl } from './DateControl'
 import styles from './assignAdaptation.module.scss'
@@ -13,13 +12,11 @@ const assignAdaptationFlowConfig = {
 	columnMap: assignAdaptationColumnMap,
 	texts: {
 		title: 'Назначение адаптации',
-		previewTitle: '',
+		previewTitle: 'Исходный файл',
 		clearButton: 'Очистить таблицу',
 		submitButton: 'Назначить адаптацию',
 		successToast: 'Все записи успешно обработаны!',
-		errorToast: 'Произошла ошибка, попробуйте позже',
-		warningToast: ({ processed, total }: { processed: number; total: number }) =>
-			`Обработано ${processed} из ${total} записей. Есть ошибки.`
+		errorToast: 'Не удалось получить результат назначения адаптации.'
 	},
 	classes: {
 		container: styles.container,
@@ -29,8 +26,6 @@ const assignAdaptationFlowConfig = {
 }
 
 export const AssignAdaptationWidget = () => {
-	const [isFuture, setIsFuture] = useState(false)
-
 	const {
 		excelObj,
 		startDateAdapt,
@@ -41,8 +36,6 @@ export const AssignAdaptationWidget = () => {
 		setStartDateValue,
 		submit
 	} = useAssignAdaptation()
-
-	const submitDisabled = isLoading || !startDateAdapt || isFuture
 
 	return (
 		<ExcelFlow
@@ -58,11 +51,12 @@ export const AssignAdaptationWidget = () => {
 				<DateControl
 					value={startDateAdapt}
 					onChange={setStartDateValue}
-					onInvalidFuture={setIsFuture}
+					disabled={isLoading}
 				/>
 			}
-			submitDisabled={submitDisabled}
-			renderErrors={() => <AssignAdaptationErrors data={data} />}
+			submitDisabled={!startDateAdapt}
+			getResultFeedback={getAdaptationFeedback}
+			renderErrors={result => <AssignAdaptationErrors data={result} />}
 		/>
 	)
 }

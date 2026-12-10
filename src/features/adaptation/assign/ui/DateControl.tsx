@@ -1,5 +1,3 @@
-import { useState } from 'react'
-
 import { enqueueSnackbar } from 'notistack'
 import { CustomProvider, DatePicker } from 'rsuite'
 import ru from 'rsuite/locales/ru_RU'
@@ -11,16 +9,12 @@ import 'rsuite/DateRangePicker/styles/index.css'
 type Props = {
 	value: string | null
 	onChange: (value: string | null) => void
-	onInvalidFuture?: (isInvalid: boolean) => void
+	disabled: boolean
 }
 
-export const DateControl = ({ value, onChange, onInvalidFuture }: Props) => {
-	const [, setIsFuture] = useState(false)
-
+export const DateControl = ({ value, onChange, disabled }: Props) => {
 	const changeDateHandler = (date: Date | null) => {
 		if (!date) {
-			setIsFuture(false)
-			onInvalidFuture?.(false)
 			onChange(null)
 			return
 		}
@@ -32,17 +26,14 @@ export const DateControl = ({ value, onChange, onInvalidFuture }: Props) => {
 		inputDate.setHours(0, 0, 0, 0)
 
 		if (inputDate > today) {
-			setIsFuture(true)
-			onInvalidFuture?.(true)
-			enqueueSnackbar('Дата старта адаптации не может быть будущим днем!', {
+			onChange(null)
+			enqueueSnackbar('Дата начала адаптации не может быть позже сегодняшнего дня.', {
 				variant: 'error',
 				style: { fontSize: '14px' }
 			})
 			return
 		}
 
-		setIsFuture(false)
-		onInvalidFuture?.(false)
 		onChange(formatDate(date))
 	}
 
@@ -51,8 +42,9 @@ export const DateControl = ({ value, onChange, onInvalidFuture }: Props) => {
 			<DatePicker
 				placeholder='Дата начала адаптации'
 				format='dd.MM.yyyy'
-				value={value ? new Date(value) : null}
+				value={value ? new Date(`${value}T00:00:00`) : null}
 				onChange={changeDateHandler}
+				disabled={disabled}
 				oneTap
 			/>
 		</CustomProvider>

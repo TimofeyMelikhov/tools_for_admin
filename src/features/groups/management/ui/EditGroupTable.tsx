@@ -60,6 +60,7 @@ export const EditGroupTable = ({
 				initialState={{ pagination: { paginationModel } }}
 				pageSizeOptions={[5, 10, 20]}
 				checkboxSelection={checkboxSelection}
+				disableRowSelectionExcludeModel
 				rowSelectionModel={checkboxSelection ? rowSelectionModel : undefined}
 				onRowSelectionModelChange={
 					checkboxSelection ? handleSelectionChange : undefined

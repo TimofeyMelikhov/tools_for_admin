@@ -41,10 +41,19 @@ export const useManageGroup = () => {
 
 	return useMutation({
 		mutationFn: manageGroup,
-		onSuccess: result => {
-			if (result.success) {
+		onSuccess: (result, request) => {
+			const refreshMembers = result.refreshMembers ?? (result.success || (result.counterPersons ?? 0) > 0)
+			if (!refreshMembers) return
+
+			const { currentGroup, targetGroup } = request.data
+			if (currentGroup) {
 				void queryClient.invalidateQueries({
-					queryKey: groupManagementQueryKeys.persons()
+					queryKey: groupManagementQueryKeys.personsGroup(currentGroup.id)
+				})
+			}
+			if (request.method === 'moveToGroup' && targetGroup) {
+				void queryClient.invalidateQueries({
+					queryKey: groupManagementQueryKeys.personsGroup(targetGroup.id)
 				})
 			}
 		}

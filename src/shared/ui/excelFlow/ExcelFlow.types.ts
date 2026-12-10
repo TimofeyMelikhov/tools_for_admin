@@ -1,5 +1,6 @@
 import type React from 'react'
 
+import type { ExcelRetryResult } from '@/shared/api/types'
 import type { ColumnMap, ExcelRow } from '@/shared/lib/excel'
 
 export type ExcelFlowResult<TDuplicateRow = unknown, TNotFoundRow = unknown> = {
@@ -10,7 +11,7 @@ export type ExcelFlowResult<TDuplicateRow = unknown, TNotFoundRow = unknown> = {
 	counterPersons?: number
 	dublicatePersons?: TDuplicateRow[]
 	notFoundPersons?: TNotFoundRow[]
-}
+} & ExcelRetryResult
 
 export type ExcelFlowTexts = {
 	title: string
@@ -35,6 +36,11 @@ export type ExcelFlowClasses = {
 	errorsBlock?: string
 }
 
+export type ExcelFlowFeedback = {
+	message: string
+	variant: 'success' | 'warning' | 'error'
+}
+
 export type ExcelFlowProps<TRes extends ExcelFlowResult = ExcelFlowResult> = {
 	columnMap: ColumnMap
 	errorsColumnMap?: ColumnMap
@@ -55,5 +61,6 @@ export type ExcelFlowProps<TRes extends ExcelFlowResult = ExcelFlowResult> = {
 	titleSlot?: React.ReactNode
 	controlsSlot?: React.ReactNode
 	submitDisabled?: boolean
+	getResultFeedback?: (result: TRes) => ExcelFlowFeedback
 	renderErrors?: (result?: TRes) => React.ReactNode
 }

@@ -48,6 +48,7 @@ export const useGroupManagementState = (forcedAction?: GroupAction) => {
 		setState(previous => ({
 			...previous,
 			currentGroup: option,
+			targetGroup: previous.targetGroup?.id === option?.id ? null : previous.targetGroup,
 			selectedUsers: [],
 			selectedUser: null
 		}))

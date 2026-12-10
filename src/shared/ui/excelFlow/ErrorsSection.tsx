@@ -1,4 +1,4 @@
-import type { ColumnMap } from '@/shared/lib/excel'
+import { excelRowNumberColumn, type ColumnMap } from '@/shared/lib/excel'
 import { ExcelPreviewTable } from '@/shared/ui/excelPreviewTable/ui/ExcelPreviewTable'
 
 import type { ExcelFlowResult, ExcelFlowTexts } from './ExcelFlow.types'
@@ -20,6 +20,7 @@ function toTableRows(rows: unknown[], columnMap: ColumnMap): TableRow[] {
 
 		if (row && typeof row === 'object') {
 			const obj = row as Record<string, unknown>
+			out.excelRowNumber = obj.excelRowNumber
 			for (const key of keys) out[key] = obj[key]
 			return out
 		}
@@ -45,20 +46,21 @@ export const ErrorsSection = <TRes extends ExcelFlowResult>({
 
 	const duplicates = hasDuplicates ? toTableRows(duplicatesRaw, columnMap) : []
 	const notFound = hasNotFound ? toTableRows(notFoundRaw, columnMap) : []
+	const errorColumns = [excelRowNumberColumn, ...columnMap]
 
 	return (
 		<div className={className}>
 			{hasDuplicates && (
 				<>
-					{texts.duplicatesTitle ?? 'Дубликаты в системе:'}
-					<ExcelPreviewTable data={duplicates} columnMap={columnMap} />
+					{texts.duplicatesTitle ?? 'Найдено несколько сотрудников с такими данными'}
+					<ExcelPreviewTable data={duplicates} columnMap={errorColumns} />
 				</>
 			)}
 
 			{hasNotFound && (
 				<>
-					{texts.notFoundTitle ?? 'Не найденные сотрудники:'}
-					<ExcelPreviewTable data={notFound} columnMap={columnMap} />
+					{texts.notFoundTitle ?? 'Сотрудники не найдены'}
+					<ExcelPreviewTable data={notFound} columnMap={errorColumns} />
 				</>
 			)}
 		</div>

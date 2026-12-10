@@ -15,10 +15,15 @@ export function useAssignAdaptation() {
 	const {
 		mutateAsync: assignAdaptation,
 		data,
+		reset,
 		isPending: isLoading
 	} = useAssignAdaptationMutation()
 
-	const setStartDateValue = (value: string | null) => setStartDateAdapt(value)
+	const setStartDateValue = (value: string | null) => {
+		if (value === startDateAdapt) return
+		reset()
+		setStartDateAdapt(value)
+	}
 
 	const submit = async (excelObj: ExcelRow[]) => {
 		return assignAdaptation({

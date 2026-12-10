@@ -37,6 +37,11 @@ export const useGroupManagement = (forcedAction?: GroupAction) => {
 	})
 	const { resetManage } = operation
 
+	const onClearExcel = useCallback(() => {
+		resetManage()
+		clearExcel()
+	}, [clearExcel, resetManage])
+
 	const onCurrentGroupChange = useCallback(
 		(option: UploadListItem | null) => {
 			resetManage()
@@ -66,6 +71,6 @@ export const useGroupManagement = (forcedAction?: GroupAction) => {
 		onSearchChange,
 		onSelectedUserChange,
 		onSelectedUsersChange,
-		clearExcel
+		clearExcel: onClearExcel
 	}
 }

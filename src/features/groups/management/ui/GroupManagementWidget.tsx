@@ -1,6 +1,6 @@
 import { type ReactNode, useMemo } from 'react'
 
-import { Box, Button, Typography } from '@mui/material'
+import { Alert, Box, Button, Typography } from '@mui/material'
 import Select from 'react-select'
 
 import { ExcelPreviewTable } from '@/shared/ui/excelPreviewTable'
@@ -36,11 +36,14 @@ export const GroupManagementWidget = ({
 		state,
 		groups,
 		groupsLoading,
+		groupsError,
 		filteredGroups,
 		personsList,
 		personsListLoading,
+		personsError,
 		collaboratorsOptions,
 		collaboratorsLoading,
+		collaboratorsError,
 		manageData,
 		isLoading,
 		onExcelParsed,
@@ -79,7 +82,7 @@ export const GroupManagementWidget = ({
 
 	const targetGroupValue: UploadListItem | null = useMemo(() => {
 		if (!targetGroup) return null
-		return filteredGroups.find(g => g.id === targetGroup.id) ?? targetGroup
+		return filteredGroups.find(g => g.id === targetGroup.id) ?? null
 	}, [filteredGroups, targetGroup])
 
 	return (
@@ -105,6 +108,7 @@ export const GroupManagementWidget = ({
 					{title}
 				</Typography>
 			</Box>
+			{groupsError && <Alert severity='error'>{groupsError}</Alert>}
 
 			<div className={styles.filters}>
 				{selectedAction && (
@@ -117,8 +121,9 @@ export const GroupManagementWidget = ({
 							placeholder='Выберите группу'
 							value={currentGroupValue}
 							isLoading={groupsLoading}
+							noOptionsMessage={() => groupsError || 'Нет доступных групп'}
 							isClearable
-							isDisabled={groupsLoading}
+							isDisabled={groupsLoading || isLoading}
 							className={styles.groupSelect}
 						/>
 
@@ -130,7 +135,9 @@ export const GroupManagementWidget = ({
 								onChange={opt => onTargetGroupChange(opt ?? null)}
 								value={targetGroupValue}
 								placeholder='Выберите целевую группу'
+								noOptionsMessage={() => groupsError || 'Нет других групп для перемещения'}
 								isClearable
+								isDisabled={groupsLoading || isLoading}
 								className={styles.groupSelect}
 							/>
 						)}
@@ -144,10 +151,14 @@ export const GroupManagementWidget = ({
 									onChange={opt => onSelectedUserChange(opt ?? null)}
 									value={collaboratorValue}
 									isLoading={collaboratorsLoading}
+									isDisabled={isLoading}
 									isClearable
 									isSearchable
 									placeholder='Введите ФИО сотрудника...'
 									loadingMessage={() => 'Поиск сотрудников...'}
+									noOptionsMessage={({ inputValue }) => collaboratorsError || (
+										inputValue.trim().length < 2 ? 'Введите минимум два символа' : 'Сотрудники не найдены'
+									)}
 									styles={{
 										control: base => ({ ...base, minWidth: '260px' })
 									}}
@@ -169,11 +180,13 @@ export const GroupManagementWidget = ({
 						component='span'
 						sx={{ fontSize: '14px' }}
 						onClick={clearExcel}
+						disabled={isLoading}
 					>
 						Очистить таблицу
 					</Button>
 				)}
 			</div>
+			{showUserSelect && collaboratorsError && <Alert severity='error'>{collaboratorsError}</Alert>}
 
 			{!!excelObj.length && (
 				<ExcelPreviewTable
@@ -182,7 +195,11 @@ export const GroupManagementWidget = ({
 				/>
 			)}
 
-			{showPersonsList && personsList && (
+			{personsError && <Alert severity='error'>{personsError}</Alert>}
+			{showPersonsList && personsList?.length === 0 && !personsError && (
+				<Alert severity='info'>В группе нет участников.</Alert>
+			)}
+			{showPersonsList && !!personsList?.length && (
 				<EditGroupTable
 							personsList={personsList}
 							mode={selectedAction?.value === 'installLeader' ? 'view' : 'select'}
@@ -197,7 +214,7 @@ export const GroupManagementWidget = ({
 						variant='contained'
 						onClick={submit}
 						sx={{ mt: 2, mb: 2, ml: 'auto', fontSize: '14px' }}
-						disabled={isLoading}
+						disabled={isLoading || groupsLoading || personsListLoading}
 					>
 						{submitText ?? buttonText}
 					</Button>

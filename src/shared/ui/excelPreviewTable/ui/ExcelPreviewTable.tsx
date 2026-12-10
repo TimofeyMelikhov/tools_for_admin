@@ -67,9 +67,9 @@ export function ExcelPreviewTable<T extends object>({
 		columns,
 		getCoreRowModel: getCoreRowModel(),
 		getRowId: (originalRow, index) => {
-			const maybeId = (originalRow as Record<string, unknown>).id
-			if (typeof maybeId === 'string' || typeof maybeId === 'number') {
-				return String(maybeId)
+			const { id, excelRowNumber } = originalRow as Record<string, unknown>
+			if (typeof id === 'string' || typeof id === 'number') {
+				return typeof excelRowNumber === 'number' ? `${excelRowNumber}-${id}` : String(id)
 			}
 			return String(index)
 		}

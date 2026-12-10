@@ -1,5 +1,6 @@
 import { useMemo } from 'react'
 
+import { getApiErrorMessage } from '@/shared/api/types'
 import { useDebounce } from '@/shared/hooks/useDebounce'
 
 import {
@@ -28,9 +29,10 @@ export const useGroupManagementData = ({
 	excelObj,
 	searchInput
 }: Params) => {
-	const { data: groups = [], isLoading: groupsLoading } = useGroupList()
+	const groupsQuery = useGroupList()
+	const groups = groupsQuery.data
 	const filteredGroups = useMemo(
-		() => groups.filter(group => group.id !== currentGroup?.id),
+		() => (groups ?? []).filter(group => group.id !== currentGroup?.id),
 		[groups, currentGroup?.id]
 	)
 
@@ -58,13 +60,22 @@ export const useGroupManagementData = ({
 	}, [collaboratorsQuery.data, shouldSearch])
 
 	return {
-		groups,
+		groups: groups ?? [],
 		filteredGroups,
-		groupsLoading,
+		groupsLoading: groupsQuery.isLoading,
+		groupsError: groupsQuery.isError
+			? getApiErrorMessage(groupsQuery.error) || 'Не удалось загрузить список групп.'
+			: '',
 		personsList: needPersons ? personsQuery.data : undefined,
 		personsListLoading: needPersons ? personsQuery.isFetching : false,
+		personsError: needPersons && personsQuery.isError
+			? getApiErrorMessage(personsQuery.error) || 'Не удалось загрузить участников группы.'
+			: '',
 		collaboratorsOptions,
 		collaboratorsLoading: shouldSearch ? collaboratorsQuery.isFetching : false,
+		collaboratorsError: shouldSearch && collaboratorsQuery.isError
+			? getApiErrorMessage(collaboratorsQuery.error) || 'Не удалось выполнить поиск сотрудников.'
+			: '',
 		showPersonsList,
 		showExcelUploader:
 			actionValue === 'addToGroup' && !selectedUser && excelObj.length === 0

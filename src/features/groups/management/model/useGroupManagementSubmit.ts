@@ -70,6 +70,13 @@ export const useGroupManagementSubmit = ({
 			})
 
 			if (!result.success) {
+				if ((actionValue === 'moveToGroup' || actionValue === 'deleteFromGroup') && result.personIssues) {
+					const unfinishedIds = new Set(result.personIssues.map(person => person.id))
+					setState(previous => ({
+						...previous,
+						selectedUsers: previous.selectedUsers.filter(person => unfinishedIds.has(person.id))
+					}))
+				}
 				enqueueSnackbar(result.message || 'Не удалось выполнить операцию с группой.', {
 					variant: result.code === 101 ? 'warning' : 'error',
 					style: { fontSize: '14px' }
@@ -98,7 +105,7 @@ export const useGroupManagementSubmit = ({
 			}
 
 			enqueueSnackbar(result.message, {
-				variant: 'success',
+				variant: result.counterPersons === 0 ? 'info' : 'success',
 				style: { fontSize: '14px' }
 			})
 		} catch (error) {

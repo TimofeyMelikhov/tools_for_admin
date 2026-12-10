@@ -1,12 +1,16 @@
+import { useState } from 'react'
+
 import { Box, Typography } from '@mui/material'
 import { enqueueSnackbar } from 'notistack'
 
 import { getApiErrorMessage } from '@/shared/api/types'
+import type { ExcelRow } from '@/shared/lib/excel'
 import { Preloader } from '@/shared/ui/preloader'
 
 import { ErrorsSection } from './ErrorsSection'
 import styles from './ExcelFlow.module.scss'
 import type { ExcelFlowProps, ExcelFlowResult } from './ExcelFlow.types'
+import { ExcelRetryNotice } from './ExcelRetryNotice'
 import { PreviewSection } from './PreviewSection'
 import { SubmitSection } from './SubmitSection'
 import { UploadSection } from './UploadSection'
@@ -29,14 +33,32 @@ export const ExcelFlow = <TRes extends ExcelFlowResult>(
 		titleSlot,
 		controlsSlot,
 		submitDisabled,
+		getResultFeedback,
 		renderErrors
 	} = props
 
 	const hasData = excelData.length > 0
+	const [submittedRows, setSubmittedRows] = useState<ExcelRow[]>()
+	const currentResult = !isLoading && submittedRows === excelData ? result : undefined
 
 	const handleSubmit = async () => {
+		setSubmittedRows(excelData)
 		try {
 			const res = await onSubmit(excelData)
+
+			if (res && getResultFeedback) {
+				const { message, variant } = getResultFeedback(res)
+				enqueueSnackbar(message, { variant, style: { fontSize: '14px' } })
+				return
+			}
+
+			if (res?.retry) {
+				enqueueSnackbar(
+					`Обработано ${res.retry.processedRows} из ${res.retry.totalRows} строк. Строки для повторной загрузки указаны ниже.`,
+					{ variant: 'warning' }
+				)
+				return
+			}
 
 			const processed = res?.counterPersons ?? 0
 			const dup = res?.dublicatePersons?.length ?? 0
@@ -117,7 +139,7 @@ export const ExcelFlow = <TRes extends ExcelFlowResult>(
 				columnMap={columnMap}
 			/>
 
-			{!result?.success && (
+			{!currentResult?.success && (
 				<SubmitSection
 					isVisible={excelLength > 0}
 					isLoading={isLoading || !!submitDisabled}
@@ -127,12 +149,13 @@ export const ExcelFlow = <TRes extends ExcelFlowResult>(
 			)}
 
 			{isLoading ? <Preloader /> : null}
+			<ExcelRetryNotice retry={currentResult?.retry} />
 
 			{renderErrors ? (
-				renderErrors(result)
+				renderErrors(currentResult)
 			) : (
 				<ErrorsSection
-					result={result}
+					result={currentResult}
 					texts={texts}
 					className={classes?.errorsBlock}
 					columnMap={errorsColumnMap ?? columnMap}

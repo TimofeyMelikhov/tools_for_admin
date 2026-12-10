@@ -50,23 +50,28 @@ export async function parseExcelFile(
 				})
 				const sheetName = workbook.SheetNames[0]
 				const worksheet = workbook.Sheets[sheetName]
+				const origin = XLSX.utils.decode_range(worksheet['!ref'] ?? 'A1').s
 
 				const rows: unknown[][] = XLSX.utils.sheet_to_json(worksheet, {
 					header: 1,
-					raw: true
+					raw: true,
+					blankrows: true
 				})
 
-				if (rows.length < 2) {
+				const headerIndex = rows.findIndex(row =>
+					row.some(value => normalizeSpaces(String(value ?? '')) !== '')
+				)
+				if (headerIndex === -1 || headerIndex + 1 >= rows.length) {
 					resolve([])
 					return
 				}
 
 				// Нормализуем заголовки тоже (там часто живут NBSP)
-				const headerRow: string[] = (rows[0] ?? []).map(v =>
+				const headerRow: string[] = rows[headerIndex].map(v =>
 					normalizeSpaces(String(v ?? ''))
 				)
 
-				const dataRows = rows.slice(1)
+				const dataRows = rows.slice(headerIndex + 1)
 
 				const mapping = new Map<number, string>()
 				const normalizedPairs = columnMap.map(
@@ -86,7 +91,8 @@ export async function parseExcelFile(
 				const allKeys = Array.from(new Set(columnMap.map(([, key]) => key)))
 
 				const result: ExcelRow[] = dataRows.map((row, rowIndex) => {
-					const newRow: ExcelRow = {}
+					const sheetRow = origin.r + headerIndex + rowIndex + 1
+					const newRow: ExcelRow = { excelRowNumber: sheetRow + 1 }
 					for (const key of allKeys) newRow[key] = null
 
 					for (let col = 0; col < headerRow.length; col++) {
@@ -94,8 +100,8 @@ export async function parseExcelFile(
 						if (!key) continue
 
 						const cellAddress = XLSX.utils.encode_cell({
-							r: rowIndex + 1,
-							c: col
+							r: sheetRow,
+							c: origin.c + col
 						})
 						const cell = worksheet[cellAddress]
 						const cellValue = (row as unknown[])[col]

@@ -1,6 +1,6 @@
 import type { Person } from '@/entities/person'
 
-import type { ApiResult } from '@/shared/api/types'
+import type { ApiResult, ExcelRetryResult } from '@/shared/api/types'
 import type { ExcelRow } from '@/shared/lib/excel'
 
 export type GroupAction =
@@ -40,12 +40,22 @@ export type GroupManagementState = {
 	selectedUser: Person | null
 }
 
+export type GroupPersonOutcome = {
+	id: string
+	fullname: string
+	reason: string
+	excelRowNumber?: number
+}
+
 export type ManagementGroupResponse = ApiResult<{
 	success: boolean
 	code: number
 	message: string
 	counterPersons?: number
 	notProcessed?: string[]
+	personIssues?: GroupPersonOutcome[]
+	unchangedPersons?: GroupPersonOutcome[]
+	refreshMembers?: boolean
 	notFoundPersons?: ExcelRow[]
 	dublicatePersons?: Person[]
-}>
+}> & ExcelRetryResult

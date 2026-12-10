@@ -8,13 +8,24 @@ export type ApiResult<TData extends object = object> = {
 	message?: string
 } & TData
 
+export type ExcelRetry = {
+	processedRows: number
+	totalRows: number
+	ranges: { firstRow: number; lastRow: number }[]
+	excelRanges?: { firstRow: number; lastRow: number }[]
+}
+
+export type ExcelRetryResult = {
+	retry?: ExcelRetry
+}
+
 export type ExcelOperationResponse = ApiResult<{
 	counterPersons?: number
 	notFoundPersons?: ExcelRow[]
 	dublicatePersons?: Person[]
 	prevAssign?: ExcelRow[]
 	failedPersons?: ExcelRow[]
-}>
+}> & ExcelRetryResult
 
 export interface MenuResponse {
 	id: number

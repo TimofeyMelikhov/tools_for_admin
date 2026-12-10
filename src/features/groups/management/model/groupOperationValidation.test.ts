@@ -42,4 +42,28 @@ describe('group operation validation', () => {
 			})
 		).toBe('Выберите сотрудников')
 	})
+
+	it('rejects moving people to the source group', () => {
+		const group = { id: '1', code: 'group', name: 'Группа', modification_date: '' }
+
+		expect(getGroupOperationValidationError('moveToGroup', {
+			...state,
+			currentGroup: group,
+			targetGroup: group
+		})).toBe('Выберите разные исходную и целевую группы')
+	})
+
+	it('requires a person or Excel rows for adding people', () => {
+		const group = { id: '1', code: 'group', name: 'Группа', modification_date: '' }
+
+		expect(getGroupOperationValidationError('addToGroup', {
+			...state,
+			currentGroup: group
+		})).toBe('Выберите сотрудника или загрузите Excel')
+		expect(getGroupOperationValidationError('addToGroup', {
+			...state,
+			currentGroup: group,
+			excelObj: [{ fullname: 'Сотрудник' }]
+		})).toBeNull()
+	})
 })

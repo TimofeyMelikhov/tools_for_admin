@@ -82,11 +82,13 @@ export const TrainingAssignWidget = ({
 			const hasErrors =
 				(res.notFoundPersons?.length ?? 0) > 0 ||
 				(res.dublicatePersons?.length ?? 0) > 0 ||
-				(res.failedPersons?.length ?? 0) > 0
+				(res.failedPersons?.length ?? 0) > 0 ||
+				res.retry !== undefined
 			const alreadyAssigned = res.prevAssign?.length ?? 0
 
 			if (hasErrors || alreadyAssigned > 0) {
 				const message = [
+					res.retry ? `Обработано ${res.retry.processedRows} из ${res.retry.totalRows} строк.` : '',
 					`Назначено: ${res.counterPersons ?? 0} из ${excelObj.length}.`,
 					alreadyAssigned > 0 ? `Назначено ранее: ${alreadyAssigned}.` : '',
 					hasErrors ? 'Проверьте строки под таблицей.' : ''

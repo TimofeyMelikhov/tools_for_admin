@@ -1,4 +1,11 @@
-﻿<%
+<%
+/**
+ * Серверный API инструментов администратора.
+ * Проверяет доступ к разделам, выполняет операции и возвращает результаты в JSON.
+ * Технические подробности ошибок сохраняются в журнале tools_log.
+ */
+
+// #region Настройки API и общие функции
 Request.RespContentType = "application/json";
 Request.AddRespHeader("Content-Security-Policy", "frame-ancestors 'self'");
 Request.AddRespHeader("X-XSS-Protection", "1");
@@ -9,7 +16,22 @@ var CONFIG = {
   MAX_SCORE_CUSTOM_FIELD_CODE: 'max_score',
   LOG_NAME: 'tools_log',
   PERSON_LOOKUP_BATCH_SIZE: 500,
+  GROUP_LEADER_BOSS_TYPE_ID: '6148914691236517290',
+  ADAPTATION: {
+    RECENT_DAYS: 20,
+    SUPERVISOR_SUBDIVISION_TYPE_ID: '7105332651422086498',
+    TUTOR_NOTICE_TYPE_ID: '5703809445382982252',
+    NOTIFICATIONS: {
+      EMPLOYEE: '7146169092266397766',
+      DIRECT_BOSS: '7146169629248269491',
+      EMPLOYEE_WITHOUT_EMAIL: '6992442901426592165',
+      EMPLOYEE_WITHOUT_BOSS: '6993074572807339018',
+      TUTOR: '6993074572807339059',
+      TUTOR_WITHOUT_EMAIL: '6993074572807339106'
+    }
+  },
   QUESTION_HISTORY_DAYS: 5,
+  // Пункты меню и параметры карточки шаблона, в которых заданы группы доступа.
   MENU: [
     {
       id: 1,
@@ -40,6 +62,7 @@ var CONFIG = {
       accessParam: 'mentorManagementGroup'
     }
   ],
+  // Какой раздел должен быть доступен для вызова каждого метода.
   METHOD_SECTIONS: {
     getCourses: 1,
     getAssessments: 1,
@@ -62,14 +85,17 @@ var CONFIG = {
 
 var responseError;
 
+/** Читает настройку из параметров карточки серверного шаблона. */
 function getParam(name) {
   return tools_web.get_web_param(curParams, name, undefined, 0);
 }
 
+/** Выполняет SQL-запрос и загружает все строки результата. */
 function selectAll(query) {
   return ArraySelectAll(tools.xquery('sql: ' + query));
 }
 
+/** Формирует Unicode-литерал для SQL-запроса, сохраняя значение NULL. */
 function sqlText(value) {
   if (value === null || value === undefined) {
     return 'CAST(NULL AS nvarchar(4000))';
@@ -78,11 +104,13 @@ function sqlText(value) {
   return 'N' + SqlLiteral('' + value);
 }
 
+/** Сохраняет код и сообщение HTTP-ошибки для обработчика запроса и прерывает операцию. */
 function HttpError(errorObject) {
   responseError = errorObject;
   throw new Error(errorObject.message);
 }
 
+/** Пишет сообщение с уровнем и ID шаблона в журнал инструментов администратора. */
 function log(message, type) {
   type = IsEmptyValue(type) ? 'INFO' : StrUpperCase(type);
   if (ObjectType(message) === 'JsObject' || ObjectType(message) === 'JsArray') {
@@ -93,6 +121,10 @@ function log(message, type) {
   EnableLog(CONFIG.LOG_NAME, false);
 }
 
+// #endregion
+
+// #region Доступ к разделам
+/** По членству в настроенных группах определяет, какие разделы меню доступны пользователю. */
 function checkUserRole(userId) {
   var groupIds = [];
   var menuItems = [];
@@ -131,12 +163,17 @@ function checkUserRole(userId) {
   return menuItems;
 }
 
+/** Возвращает ошибку 403, если у пользователя нет доступа к разделу. */
 function requireSectionAccess(userId, sectionId) {
   if (ArrayOptFindByKey(checkUserRole(userId), sectionId, 'id') == undefined) {
     throw HttpError({ code: 403, message: 'У вас нет доступа к этому разделу.' });
   }
 }
 
+// #endregion
+
+// #region Excel — чтение строк и поиск сотрудников
+/** Читает массив строк Excel и отклоняет запрос, если передано значение другого типа. */
 function getExcelRows(body) {
   var rows = body.GetOptProperty('excelObj', []);
   if (ObjectType(rows) !== 'JsArray') {
@@ -146,120 +183,204 @@ function getExcelRows(body) {
 }
 
 // Сравнение кириллицы и пробелов остаётся на стороне БД.
-function findRightPersons(rows, result, adaptMode) {
+/**
+ * Сопоставляет строки Excel с сотрудниками пакетами, сохраняя порядок строк. Отмечает отсутствие
+ * совпадений, неоднозначный поиск и пакеты для повторной загрузки.
+ */
+function findRightPersons(rows, result, operation, mode) {
   var persons = [];
-  var candidatesByRow = [];
+  var retryRanges = [];
+  var excelRanges = [];
+  var retryCount = 0;
+  var errors = [];
   var fields = 'c.id, c.fullname, c.position_name, c.position_parent_name';
+  var fullnameKey = 'fullname';
+  var positionKey = 'position_name';
+  var matchConditions = "
+      AND (input.position_name IS NULL OR c.position_name = input.position_name)
+      AND (input.position_parent_name IS NULL OR c.position_parent_name = input.position_parent_name)
+    WHERE c.is_dismiss = 0
+       OR (c.is_dismiss = 1 AND c.dismiss_date >= DATEADD(month, -3, CAST(GETDATE() AS date)))
+  ";
   var batchEnd;
   var values;
+  var candidatesByRow;
   var row;
   var candidates;
   var candidate;
   var matches;
   var rowIndex;
+  var excelRowNumber;
+  var excelRange;
 
-  if (adaptMode) {
+  if (mode === 'adaptation') {
     fields += ', c.position_id, c.position_parent_id';
+  } else if (mode === 'mentorCheck') {
+    // Сверка использует точную пару ФИО и должности без фильтра по дате увольнения.
+    fullnameKey = 'mentor';
+    positionKey = 'mentor_position_name';
+    fields += ",
+      LEFT(cc.data.value('(collaborator/custom_elems/custom_elem[name=\"mentor_award_chick\"])[1]/value',
+        'varchar(100)'), 10) AS mentor_award_chick,
+      LEFT(cc.data.value('(collaborator/custom_elems/custom_elem[name=\"mentor_award_owl\"])[1]/value',
+        'varchar(100)'), 10) AS mentor_award_owl,
+      LEFT(cc.data.value('(collaborator/custom_elems/custom_elem[name=\"selection_procedure\"])[1]/value',
+        'varchar(100)'), 10) AS selection_procedure
+    ";
+    matchConditions = "
+        AND c.position_name = input.position_name
+      LEFT JOIN collaborator cc ON c.id = cc.id
+    ";
   }
 
   for (var batchStart = 0; batchStart < rows.length; batchStart += CONFIG.PERSON_LOOKUP_BATCH_SIZE) {
     batchEnd = batchStart + CONFIG.PERSON_LOOKUP_BATCH_SIZE;
+    if (batchEnd > rows.length) {
+      batchEnd = rows.length;
+    }
     values = [];
-    for (rowIndex = batchStart; rowIndex < batchEnd && rowIndex < rows.length; rowIndex++) {
+    candidatesByRow = [];
+    for (rowIndex = batchStart; rowIndex < batchEnd; rowIndex++) {
       row = rows[rowIndex];
       if (ObjectType(row) !== 'JsObject') {
-        throw HttpError({ code: 400, message: 'Некорректные данные сотрудника. Строка ' + (rowIndex + 1) + '.' });
+        throw HttpError({ code: 400, message: 'Некорректные данные сотрудника. Запись ' + (rowIndex + 1) + '.' });
       }
-      values.push('(' + rowIndex + ', ' + sqlText(row.GetOptProperty('fullname', null)) + ', '
-        + sqlText(row.GetOptProperty('position_name', null)) + ', '
+      excelRowNumber = OptInt(row.GetOptProperty('excelRowNumber'), rowIndex + 2);
+      if (excelRowNumber < 2) {
+        excelRowNumber = rowIndex + 2;
+      }
+      row.SetProperty('excelRowNumber', excelRowNumber);
+      values.push('(' + rowIndex + ', ' + sqlText(row.GetOptProperty(fullnameKey, null)) + ', '
+        + sqlText(row.GetOptProperty(positionKey, null)) + ', '
         + sqlText(row.GetOptProperty('position_parent_name', null)) + ')');
       candidatesByRow.push([]);
     }
 
-    candidates = selectAll("
-      SELECT input.row_index, " + fields + "
-      FROM (VALUES " + values.join(',') + ") AS input(row_index, fullname, position_name, position_parent_name)
-      INNER JOIN collaborators c
-        ON c.fullname = input.fullname
-       AND (input.position_name IS NULL OR c.position_name = input.position_name)
-       AND (input.position_parent_name IS NULL OR c.position_parent_name = input.position_parent_name)
-      WHERE c.is_dismiss = 0
-         OR (c.is_dismiss = 1 AND c.dismiss_date >= DATEADD(month, -3, CAST(GETDATE() AS date)))
-    ");
+    try {
+      candidates = selectAll("
+        SELECT input.row_index, " + fields + "
+        FROM (VALUES " + values.join(',') + ") AS input(row_index, fullname, position_name, position_parent_name)
+        INNER JOIN collaborators c
+          ON c.fullname = input.fullname
+      " + matchConditions);
 
-    for (candidate in candidates) {
-      rowIndex = OptInt(candidate.row_index);
-      candidatesByRow[rowIndex].push(candidate);
+      for (candidate in candidates) {
+        rowIndex = OptInt(candidate.row_index);
+        candidatesByRow[rowIndex - batchStart].push(candidate);
+      }
+    } catch (error) {
+      retryRanges.push({ firstRow: batchStart + 1, lastRow: batchEnd });
+      retryCount += batchEnd - batchStart;
+      errors.push('Строки данных ' + (batchStart + 1) + '–' + batchEnd + ': ' + error);
+      excelRange = undefined;
+      for (rowIndex = batchStart; rowIndex < batchEnd; rowIndex++) {
+        excelRowNumber = rows[rowIndex].excelRowNumber;
+        if (excelRange === undefined || excelRowNumber !== excelRange.lastRow + 1) {
+          excelRange = { firstRow: excelRowNumber, lastRow: excelRowNumber };
+          excelRanges.push(excelRange);
+        } else {
+          excelRange.lastRow = excelRowNumber;
+        }
+        persons.push(null);
+      }
+      continue;
+    }
+
+    for (rowIndex = batchStart; rowIndex < batchEnd; rowIndex++) {
+      matches = candidatesByRow[rowIndex - batchStart];
+      if (matches.length === 0) {
+        result.notFoundPersons.push(rows[rowIndex]);
+        persons.push(null);
+      } else if (matches.length > 1) {
+        for (candidate in matches) {
+          result.dublicatePersons.push({
+            excelRowNumber: rows[rowIndex].excelRowNumber,
+            id: '' + candidate.id,
+            fullname: RValue(candidate.fullname),
+            position_name: RValue(candidate.position_name),
+            position_parent_name: RValue(candidate.position_parent_name)
+          });
+        }
+        persons.push(null);
+      } else {
+        persons.push(matches[0]);
+      }
     }
   }
 
-  for (rowIndex = 0; rowIndex < rows.length; rowIndex++) {
-    matches = candidatesByRow[rowIndex];
-    if (matches.length === 0) {
-      result.notFoundPersons.push(rows[rowIndex]);
-      persons.push(null);
-    } else if (matches.length > 1) {
-      for (candidate in matches) {
-        result.dublicatePersons.push({
-          id: '' + candidate.id,
-          fullname: RValue(candidate.fullname),
-          position_name: RValue(candidate.position_name),
-          position_parent_name: RValue(candidate.position_parent_name)
-        });
-      }
-      persons.push(null);
-    } else {
-      persons.push(matches[0]);
-    }
+  if (errors.length > 0) {
+    result.SetProperty('retry', {
+      processedRows: rows.length - retryCount,
+      totalRows: rows.length,
+      ranges: retryRanges,
+      excelRanges: excelRanges
+    });
+    log('Поиск сотрудников. ' + operation + '. Обработано ' + (rows.length - retryCount)
+      + ' из ' + rows.length + ' строк. ' + errors.join('\n'), 'ERROR');
   }
 
   return persons;
 }
 
+// #endregion
+
+// #region Управление обучением — списки для назначения
+/** Возвращает курсы из категории, настроенной для назначения обучения. */
 function getCourses() {
   var categoryCourseId = getParam("categoryCourseId")
   return selectAll("SELECT c.id, c.name, c.code, c.modification_date FROM courses c CROSS APPLY c.role_id.nodes('/role_id') AS R(x) WHERE R.x.value('.', 'varchar(50)') = " + SqlLiteral('' + categoryCourseId));
 }
+/** Возвращает тесты из категории, настроенной для назначения обучения. */
 function getAssessments() {
   var categoryAssessmentsId = getParam("categoryAssessmentsId")
   return selectAll("SELECT id, code, title AS name, modification_date FROM assessments a CROSS APPLY a.role_id.nodes('/role_id') AS R(x) WHERE R.x.value('.', 'varchar(50)') = " + SqlLiteral('' + categoryAssessmentsId));
 }
+// #endregion
+
+// #region Управление группами — список, поиск и состав
+/** Возвращает группы из категории, заданной в настройках раздела. */
 function getGroups() {
   var categoryGroupId = getParam("categoryGroupId")
   return selectAll("SELECT g.id, g.code, g.name, g.modification_date FROM groups g CROSS APPLY g.role_id.nodes('/role_id') AS R(x) WHERE R.x.value('.', 'varchar(50)') = " + SqlLiteral('' + categoryGroupId));
 }
+/** Ищет действующих сотрудников по части ФИО от двух символов. */
 function getCollaborators(body) {
-  var search = body.GetOptProperty('search', '');
+  var search = Trim('' + body.GetOptProperty('search', ''));
+  if (StrCharCount(search) < 2) {
+    return [];
+  }
+
   return selectAll("
     SELECT c.id, c.fullname, c.position_name, c.position_parent_name
     FROM collaborators c
-    WHERE c.is_dismiss = 0 AND c.fullname LIKE " + sqlText('%' + search + '%')
-  );
+    WHERE c.is_dismiss = 0 AND c.fullname LIKE " + sqlText('%' + search + '%') + "
+    ORDER BY c.fullname, c.id
+  ");
 }
 
+/** Возвращает список уникальных сотрудников выбранной группы. */
 function getPersonsGroup(body) {
   var groupId = OptInt(body.GetOptProperty('id'), 0);
   if (!groupId) {
     throw HttpError({ code: 400, message: 'Выберите группу.' });
   }
 
-  return selectAll("\
-    SELECT\
-      c.id,\
-      c.fullname,\
-      c.position_name,\
-      c.position_parent_name\
-    FROM\
-      group_collaborators gc\
-    LEFT JOIN\
-      collaborators c\
-    ON\
-      c.id = gc.collaborator_id\
-    WHERE\
-      gc.group_id = '" + groupId + "'\
-    ")
+  return selectAll("
+    SELECT DISTINCT c.id, c.fullname, c.position_name, c.position_parent_name
+    FROM group_collaborators gc
+    INNER JOIN collaborators c ON c.id = gc.collaborator_id
+    WHERE gc.group_id = " + groupId + "
+    ORDER BY c.fullname, c.id
+  ");
 }
 
+// #endregion
+
+// #region Управление обучением — назначение, вопросы и тесты
+/**
+ * Назначает выбранный курс или тест сотрудникам из Excel. Отдельно учитывает новые, прежние и
+ * неподтверждённые назначения.
+ */
 function assignTraining(body, isTest) {
   var selected = body.GetOptProperty('currentObj');
   var objectId = ObjectType(selected) === 'JsObject' ? OptInt(selected.GetOptProperty('id'), 0) : 0;
@@ -287,7 +408,8 @@ function assignTraining(body, isTest) {
     time = 30;
   }
 
-  var persons = findRightPersons(excelData, result, false);
+  var operation = isTest ? 'Назначение теста ' : 'Назначение курса ';
+  var persons = findRightPersons(excelData, result, operation + objectId);
   for (var index = 0; index < persons.length; index++) {
     rightPerson = persons[index];
     if (rightPerson === null) {
@@ -307,7 +429,7 @@ function assignTraining(body, isTest) {
       log('Назначение обучения ' + objectId + ', сотрудник ' + rightPerson.id + ': ' + error, 'ERROR');
       throw HttpError({
         code: 500,
-        message: 'Не удалось назначить обучение для строки ' + (index + 1)
+        message: 'Не удалось назначить обучение для строки Excel ' + excelData[index].excelRowNumber
           + '. Назначено до остановки: ' + result.counterPersons + ' из ' + excelData.length + '.'
       });
     }
@@ -325,6 +447,11 @@ function assignTraining(body, isTest) {
   return result;
 }
 
+// #region Импорт и поиск вопросов
+/**
+ * Собирает изображения текущих ответов по их позициям для восстановления после обновления
+ * вопроса.
+ */
 function saveAnswerImagesByPosition(answerList) {
   var savedImages = [];
   var answer;
@@ -345,10 +472,12 @@ function saveAnswerImagesByPosition(answerList) {
   return savedImages;
 }
 
+/** Определяет, должен ли пользователь ввести текстовый или числовой ответ. */
 function isInputQuestionType(questionType) {
   return questionType == 'gap_fill' || questionType == 'numerical_fill_in_blank';
 }
 
+/** Разбирает варианты ответа, разделённые знаком #, убирая лишние пробелы и пустые значения. */
 function getQuestionAnswerOptions(value) {
   var sourceValue = value == undefined || value == null ? '' : '' + value;
   var rawOptions = sourceValue.split('#');
@@ -366,6 +495,7 @@ function getQuestionAnswerOptions(value) {
   return answerOptions;
 }
 
+/** Добавляет ответ и условие сравнения текста или числа, если задано ожидаемое значение. */
 function addInputQuestionAnswer(questionTopElem, questionType, expectedAnswer) {
   var answerChild = questionTopElem.answers.AddChild();
   var conditionChild;
@@ -387,6 +517,7 @@ function addInputQuestionAnswer(questionTopElem, questionType, expectedAnswer) {
   }
 }
 
+/** Читает пары соответствий из JSON и возвращает пустой список при ошибке формата. */
 function getQuestionMatchPairs(value) {
   var sourceValue = value == undefined || value == null ? '' : '' + value;
   var parsedPairs;
@@ -427,6 +558,7 @@ function getQuestionMatchPairs(value) {
   return matchPairs;
 }
 
+/** Сохраняет левую и правую части пары в ответе на вопрос о соответствии. */
 function addMatchItemAnswer(questionTopElem, matchPair) {
   var answerChild = questionTopElem.answers.AddChild();
   var valueChild = answerChild.values.AddChild();
@@ -435,6 +567,10 @@ function addMatchItemAnswer(questionTopElem, matchPair) {
   valueChild.text = matchPair.right;
 }
 
+/**
+ * Создаёт или обновляет вопросы по коду из Excel. При ошибке сообщает строку и число сохранённых
+ * вопросов.
+ */
 function uploadingQuestions(body) {
   var questions = getExcelRows(body);
   var codes = [];
@@ -589,6 +725,7 @@ function uploadingQuestions(body) {
   };
 }
 
+/** Проверяет формат даты фильтра вопросов и подставляет дату по умолчанию для пустого поля. */
 function getQuestionDate(body, field, fallback) {
   var value = body.GetOptProperty(field, '');
   if (value === '') {
@@ -602,6 +739,7 @@ function getQuestionDate(body, field, fallback) {
   return value;
 }
 
+/** Возвращает вопросы, созданные в заданном диапазоне дат включительно, от новых к старым. */
 function getRecentQuestions(body) {
   var today = Date();
   var firstDay = DateOffset(today, (1 - CONFIG.QUESTION_HISTORY_DAYS) * 86400);
@@ -623,6 +761,9 @@ function getRecentQuestions(body) {
   ");
 }
 
+// #endregion
+
+// #region Создание и публикация тестов
 /**
  * Настраивает тип QTI-плеера и связанные с ним системные визуальные параметры.
  * Соответствует обработчику поля «Тип QTI-плеера» штатной карточки теста.
@@ -996,974 +1137,1236 @@ function createAssessment(body) {
   };
 }
 
-function addToGroup(body) {
-  var selectedGroup = OptInt(body.currentGroup.id)
-  var selectedUser = body.selectedUser
-  var excelData = getExcelRows(body)
+// #endregion
+// #endregion
 
-  var responseObj = {
-    success: true,
-    code: 201,
-    message: "Все сотрудники успешно добавлены",
-    counterPersons: 0,
-    notFoundPersons: [],
-    dublicatePersons: []
+// #region Управление группами — изменение состава и назначение руководителя
+/** Извлекает ID выбранной группы или сотрудника и возвращает 400 при некорректном значении. */
+function requireGroupRecordId(record, message) {
+  var id = ObjectType(record) === 'JsObject' ? OptInt(record.GetOptProperty('id'), 0) : 0;
+  if (id === 0) {
+    throw HttpError({ code: 400, message: message });
+  }
+  return id;
+}
+
+/**
+ * Открывает карточку по ID и проверяет её тип. Используется в группах и адаптации.
+ */
+function openTypedDoc(id, catalog, message) {
+  var doc = tools.open_doc(id);
+  if (doc == undefined || doc.TopElem.Name != catalog) {
+    throw HttpError({ code: 404, message: message });
+  }
+  return doc;
+}
+
+/** Готовит данные сотрудника для результата групповой операции, сохраняя номер строки Excel. */
+function groupPerson(id, fullname, excelRowNumber) {
+  var name = IsEmptyValue(fullname) ? '' + id : '' + fullname;
+  return {
+    id: id,
+    fullname: name,
+    excelRowNumber: excelRowNumber
+  };
+}
+
+/** Проверяет список выбранных сотрудников и исключает повторяющиеся ID. */
+function getSelectedGroupPeople(body) {
+  var selected = body.GetOptProperty('selectedUsers', []);
+  if (ObjectType(selected) !== 'JsArray' || selected.length === 0) {
+    throw HttpError({ code: 400, message: 'Выберите сотрудников.' });
   }
 
-  var persons = findRightPersons(excelData, responseObj, false);
-  var gr = tools.open_doc(selectedGroup);
-  var rightPerson;
+  var persons = [];
+  var seen = {};
+  var person;
+  var id;
+  var key;
+
+  for (person in selected) {
+    id = requireGroupRecordId(person, 'В списке выбранных сотрудников есть запись без идентификатора.');
+    key = 'person_' + id;
+    if (!seen.HasProperty(key)) {
+      seen.SetProperty(key, true);
+      persons.push(groupPerson(id, person.GetOptProperty('fullname')));
+    }
+  }
+
+  return persons;
+}
+
+/** Инициализирует счётчики и списки результатов операции с группой. */
+function newGroupResult() {
+  return {
+    success: true,
+    code: 200,
+    message: '',
+    counterPersons: 0,
+    refreshMembers: false,
+    notProcessed: [],
+    personIssues: [],
+    unchangedPersons: [],
+    notFoundPersons: [],
+    dublicatePersons: []
+  };
+}
+
+/** Записывает сотрудника, строку Excel и причину в список результатов операции. */
+function addGroupPersonOutcome(outcomes, person, reason) {
+  outcomes.push({
+    id: '' + person.id,
+    fullname: person.fullname,
+    excelRowNumber: person.excelRowNumber,
+    reason: reason
+  });
+}
+
+/** Отмечает, что сотрудник не обработан, и сохраняет причину для интерфейса. */
+function addGroupPersonIssue(result, person, reason) {
+  result.notProcessed.push(person.fullname);
+  addGroupPersonOutcome(result.personIssues, person, reason);
+}
+
+/**
+ * Формирует итоговое сообщение, статус и счётчик с учётом пропусков и строк для повторной
+ * загрузки.
+ */
+function finishGroupResult(result, actionText, successCode) {
+  if (result.code === 500) {
+    return result;
+  }
+
+  var retry = result.GetOptProperty('retry');
+  result.success = result.personIssues.length === 0 && result.notFoundPersons.length === 0
+    && result.dublicatePersons.length === 0 && retry === undefined;
+  result.code = result.success ? successCode : 101;
+  result.message = actionText + ' — ' + result.counterPersons + '.';
+
+  if (result.unchangedPersons.length > 0) {
+    result.message += ' Без изменений — ' + result.unchangedPersons.length + '.';
+  }
+  if (!result.success) {
+    result.message += ' Подробности по остальным сотрудникам указаны ниже.';
+  }
+  return result;
+}
+
+/** Отмечает сбой сохранения группы для затронутых сотрудников и пишет исключение в журнал. */
+function groupWriteFailed(result, persons, operation, reason, error) {
+  result.success = false;
+  result.code = 500;
+  result.message = reason;
+  var person;
+
+  for (person in persons) {
+    addGroupPersonIssue(result, person, reason);
+  }
+
+  log(operation + ': ' + error, 'ERROR');
+  return result;
+}
+
+/**
+ * Добавляет в группу выбранного сотрудника или найденных по Excel сотрудников. Отдельно отмечает
+ * повторы и прежнее членство.
+ */
+function addToGroup(body) {
+  var groupId = requireGroupRecordId(body.GetOptProperty('currentGroup'), 'Выберите группу.');
+  var excelData = getExcelRows(body);
+  var result = newGroupResult();
+  var people = [];
+  var person;
+  var matches;
+  var match;
+  var selectedId;
+  var selectedPerson;
 
   if (excelData.length > 0) {
-    for(var i = 0; i < excelData.length; i++) {
-      rightPerson = persons[i];
-  
-      if (rightPerson === null) {
-        continue;
+    matches = findRightPersons(excelData, result, 'Добавление в группу ' + groupId);
+    for (var index = 0; index < matches.length; index++) {
+      match = matches[index];
+      if (match !== null) {
+        people.push(groupPerson(OptInt(match.id), match.fullname, excelData[index].excelRowNumber));
       }
-  
-      gr.TopElem.collaborators.ObtainChildByKey(rightPerson.id);
-      responseObj.counterPersons++
     }
   } else {
-      gr.TopElem.collaborators.ObtainChildByKey(OptInt(selectedUser.id));
-      responseObj.counterPersons++
+    selectedId = requireGroupRecordId(body.GetOptProperty('selectedUser'), 'Выберите сотрудника или загрузите Excel.');
+    selectedPerson = openTypedDoc(selectedId, 'collaborator', 'Сотрудник не найден.');
+    people.push(groupPerson(selectedId, selectedPerson.TopElem.fullname));
   }
 
-  gr.Save();
-
-  if(responseObj.notFoundPersons.length > 0 || responseObj.dublicatePersons.length > 0) {
-    responseObj.success = false
-    responseObj.code = 101
-    responseObj.message = "Добавлено " + responseObj.counterPersons + " сотрудников, есть ошибки"
+  if (people.length === 0) {
+    return finishGroupResult(result, 'Добавлено сотрудников', 201);
   }
 
-  return responseObj;
+  var groupDoc = openTypedDoc(groupId, 'group', 'Группа не найдена.');
+  var members = groupDoc.TopElem.collaborators;
+  var added = [];
+  var seen = {};
+  var key;
+
+  for (person in people) {
+    key = 'person_' + person.id;
+    if (members.GetOptChildByKey(person.id) != undefined) {
+      addGroupPersonOutcome(result.unchangedPersons, person, 'Уже в группе');
+    } else if (seen.HasProperty(key)) {
+      addGroupPersonOutcome(result.unchangedPersons, person, 'Сотрудник повторяется в файле');
+    } else {
+      seen.SetProperty(key, true);
+      added.push(person);
+    }
+  }
+
+  try {
+    for (person in added) {
+      members.ObtainChildByKey(person.id);
+    }
+    if (added.length > 0) {
+      result.refreshMembers = true;
+      groupDoc.Save();
+      result.counterPersons = added.length;
+    }
+  } catch (error) {
+    return groupWriteFailed(result, added, 'Добавление в группу ' + groupId,
+      'Не удалось подтвердить добавление сотрудников в группу.', error);
+  }
+  return finishGroupResult(result, 'Добавлено сотрудников', 201);
 }
+
+/** Удаляет выбранных сотрудников из карточки группы и считает сохранённые изменения. */
 function deletePersonFromGroup(body) {
-  var responseObj = {
-    success: true,
-    code: 200,
-    message: "Все сотрудники успешно удалены",
-    counterPersons: 0,
-    notProcessed: []
-  }
-  try {
-    var selectedGroup = OptInt(body.currentGroup.id)
-    var personsArray = body.selectedUsers
+  var groupId = requireGroupRecordId(body.GetOptProperty('currentGroup'), 'Выберите группу.');
+  var people = getSelectedGroupPeople(body);
+  var groupDoc = openTypedDoc(groupId, 'group', 'Группа не найдена.');
+  var members = groupDoc.TopElem.collaborators;
+  var result = newGroupResult();
+  var removed = [];
+  var person;
 
-    var groupDoc = tools.open_doc(selectedGroup)
-
-    for(person in personsArray) {
-      try {
-        groupDoc.TopElem.collaborators.DeleteOptChildByKey(OptInt(person.id))
-        responseObj.counterPersons++
-      } catch (error) {
-        responseObj.notProcessed.push(person.fullname)
-      }
+  for (person in people) {
+    if (members.GetOptChildByKey(person.id) == undefined) {
+      addGroupPersonOutcome(result.unchangedPersons, person, 'В карточке группы нет отдельной записи сотрудника');
+    } else {
+      removed.push(person);
     }
-    groupDoc.Save()
+  }
 
-    if (responseObj.notProcessed.length > 0) {
-      responseObj.success = false
-      responseObj.code = 101
-      responseObj.message = "Удалено " + responseObj.counterPersons + " из " + personsArray.length + " сотрудников, есть ошибки"
+  try {
+    for (person in removed) {
+      members.DeleteOptChildByKey(person.id);
+    }
+    if (removed.length > 0) {
+      result.refreshMembers = true;
+      groupDoc.Save();
+      result.counterPersons = removed.length;
     }
   } catch (error) {
-    responseObj.success = false
-    responseObj.code = 500
-    responseObj.message = "Ошибка при выполнении операции"
-    log('Удаление сотрудников из группы: ' + error, 'ERROR');
+    return groupWriteFailed(result, removed, 'Удаление из группы ' + groupId,
+      'Не удалось подтвердить удаление сотрудников из группы.', error);
   }
-  return responseObj
+
+  return finishGroupResult(result, 'Удалено сотрудников', 200);
 }
+
+/** Подтверждает членство в целевой группе перед удалением записей из исходной. */
 function moveToGroup(body) {
-  var responseObj = {
-    success: true,
-    code: 200,
-    message: "Все сотрудники успешно перемещены",
-    counterPersons: 0,
-    notProcessed: []
+  var sourceId = requireGroupRecordId(body.GetOptProperty('currentGroup'), 'Выберите исходную группу.');
+  var targetId = requireGroupRecordId(body.GetOptProperty('targetGroup'), 'Выберите целевую группу.');
+  if (sourceId == targetId) {
+    throw HttpError({ code: 400, message: 'Выберите разные исходную и целевую группы.' });
+  }
+
+  var people = getSelectedGroupPeople(body);
+  var source = openTypedDoc(sourceId, 'group', 'Исходная группа не найдена.');
+  var target = openTypedDoc(targetId, 'group', 'Целевая группа не найдена.');
+  var sourceMembers = source.TopElem.collaborators;
+  var targetMembers = target.TopElem.collaborators;
+  var result = newGroupResult();
+  var toMove = [];
+  var toAdd = [];
+  var missingTargetMember;
+  var sourceModified = false;
+  var remaining = [];
+  var person;
+  var operation = 'Перемещение из группы ' + sourceId + ' в группу ' + targetId;
+
+  for (person in people) {
+    missingTargetMember = targetMembers.GetOptChildByKey(person.id) == undefined;
+    if (sourceMembers.GetOptChildByKey(person.id) == undefined) {
+      if (missingTargetMember) {
+        addGroupPersonIssue(result, person, 'В исходной группе нет отдельной записи сотрудника');
+      } else {
+        addGroupPersonOutcome(result.unchangedPersons, person, 'Уже в целевой группе');
+      }
+      continue;
+    }
+
+    if (missingTargetMember) {
+      toAdd.push(person);
+    }
+    toMove.push(person);
   }
 
   try {
-    var selectedGroup = OptInt(body.currentGroup.id)
-    var personsArray = body.selectedUsers
-    var targetGroup = OptInt(body.targetGroup.id)
-
-    var selectedGroupDoc = tools.open_doc(selectedGroup)
-    var targetGroupDoc = tools.open_doc(targetGroup)
-
-    for(person in personsArray) {
-      try {
-        selectedGroupDoc.TopElem.collaborators.DeleteOptChildByKey(OptInt(person.id))
-        targetGroupDoc.TopElem.collaborators.ObtainChildByKey(person.id);
-        responseObj.counterPersons++
-      } catch (error) {
-        responseObj.notProcessed.push(person.fullname)
+    for (person in toAdd) {
+      targetMembers.ObtainChildByKey(person.id);
+    }
+    if (toAdd.length > 0) {
+      result.refreshMembers = true;
+      target.Save();
+    }
+    if (toMove.length > 0) {
+      target = openTypedDoc(targetId, 'group', 'Целевая группа не найдена.');
+      targetMembers = target.TopElem.collaborators;
+      for (person in toMove) {
+        if (targetMembers.GetOptChildByKey(person.id) == undefined) {
+          throw new Error('В сохранённой целевой группе отсутствует сотрудник ' + person.id);
+        }
       }
     }
-
-    selectedGroupDoc.Save()
-    targetGroupDoc.Save()
-
-    if (responseObj.notProcessed.length > 0) {
-      responseObj.success = false
-      responseObj.code = 101
-      responseObj.message = "Перемещено " + responseObj.counterPersons + " из " + personsArray.length + " сотрудников, есть ошибки"
-    }
   } catch (error) {
-    responseObj.success = false
-    responseObj.code = 500
-    responseObj.message = "Ошибка при выполнении операции или открытии документа"
-    log('Перемещение сотрудников между группами: ' + error, 'ERROR');
+    return groupWriteFailed(result, toMove, operation,
+      'Перемещение остановлено при сохранении целевой группы.', error);
   }
-  return responseObj
+
+  if (toMove.length > 0) {
+    try {
+      // Перечитываем исходную карточку после сохранения целевой группы.
+      source = openTypedDoc(sourceId, 'group', 'Исходная группа не найдена.');
+      sourceMembers = source.TopElem.collaborators;
+      for (person in toMove) {
+        if (sourceMembers.GetOptChildByKey(person.id) != undefined) {
+          sourceMembers.DeleteOptChildByKey(person.id);
+          sourceModified = true;
+        }
+      }
+      if (sourceModified) {
+        result.refreshMembers = true;
+        source.Save();
+        source = openTypedDoc(sourceId, 'group', 'Исходная группа не найдена.');
+        sourceMembers = source.TopElem.collaborators;
+      }
+      for (person in toMove) {
+        if (sourceMembers.GetOptChildByKey(person.id) == undefined) {
+          result.counterPersons++;
+        } else {
+          remaining.push(person.id);
+          addGroupPersonIssue(result, person,
+            'Сотрудник есть в целевой группе. Удаление из исходной группы не подтверждено.');
+        }
+      }
+    } catch (error) {
+      return groupWriteFailed(result, toMove, operation,
+        'Сотрудники есть в целевой группе. Не удалось подтвердить удаление из исходной группы. Перемещение можно повторить.', error);
+    }
+  }
+
+  if (remaining.length > 0) {
+    log(operation + '. После сохранения в исходной группе остались сотрудники ' + remaining.join(', '), 'ERROR');
+  }
+
+  return finishGroupResult(result, 'Перемещено сотрудников', 200);
 }
+
+/** Назначает выбранного сотрудника функциональным руководителем участников группы. */
 function installLeader(body) {
-  var responseObj = {
-    success: true,
-    code: 200,
-    message: "Руководитель успешно установлен",
-    counterPersons: 0,
-    notProcessed: []
-  }
-  var bossTypeId = OptInt("6148914691236517290")
+  var groupId = requireGroupRecordId(body.GetOptProperty('currentGroup'), 'Выберите группу.');
+  var leaderId = requireGroupRecordId(body.GetOptProperty('selectedUser'), 'Выберите руководителя группы.');
+  var bossTypeId = OptInt(CONFIG.GROUP_LEADER_BOSS_TYPE_ID);
+  var groupDoc = openTypedDoc(groupId, 'group', 'Группа не найдена.');
+  var leaderDoc = openTypedDoc(leaderId, 'collaborator', 'Руководитель не найден.');
+  var leader = leaderDoc.TopElem;
+  var result = newGroupResult();
+  var errors = [];
+  var member;
+  var person;
+  var personDoc;
+  var managers;
+  var manager;
 
-  try {
-    var selectedGroup = OptInt(body.currentGroup.id)
-    var selectedLeadId = OptInt(body.selectedUser.id)
-    var selectedGroupDoc = tools.open_doc(selectedGroup)
-    var arrayGroupColl = selectedGroupDoc.TopElem.collaborators
-    var docCollaborator
-    var teDocCollaborator
-    var funcManagers
-    var leadId
-
-    for(collaborator in arrayGroupColl) {
-      docCollaborator = tools.open_doc(collaborator.collaborator_id)
-      teDocCollaborator = docCollaborator.TopElem
-      funcManagers = teDocCollaborator.func_managers
-      funcManagers.DeleteChildren("This.boss_type_id == " + bossTypeId)
-      docCollaborator.Save()
+  for (member in groupDoc.TopElem.collaborators) {
+    person = groupPerson(OptInt(member.collaborator_id), member.person_fullname);
+    try {
+      personDoc = openTypedDoc(person.id, 'collaborator', 'Сотрудник не найден.');
+      person.fullname = '' + personDoc.TopElem.fullname;
+      managers = personDoc.TopElem.func_managers;
+      managers.DeleteChildren('This.boss_type_id == ' + bossTypeId);
+      manager = managers.ObtainChildByKey(leaderId);
+      tools.common_filling('collaborator', manager, leaderId, leader);
+      manager.boss_type_id = bossTypeId;
+      personDoc.Save();
+      result.counterPersons++;
+    } catch (error) {
+      errors.push('Сотрудник ' + person.id + ': ' + error);
+      addGroupPersonIssue(result, person, 'Не удалось подтвердить назначение руководителя');
     }
-    for(collaborator in arrayGroupColl) {
-      docCollaborator = tools.open_doc(collaborator.collaborator_id)
-      teDocCollaborator = docCollaborator.TopElem
-      funcManagers = teDocCollaborator.func_managers
-
-      leadId = funcManagers.ObtainChildByKey(selectedLeadId)
-      tools.common_filling('collaborator', leadId, selectedLeadId)
-      leadId.boss_type_id = bossTypeId
-      docCollaborator.Save()
-      responseObj.counterPersons++
-    }
-
-  } catch (error) {
-    responseObj.success = false
-    responseObj.code = 500
-    responseObj.message = "Ошибка при выполнении операции или открытии документа"
-    log('Установка руководителя группы: ' + error, 'ERROR');
   }
 
-  return responseObj
+  if (errors.length > 0) {
+    log('Назначение руководителя ' + leaderId + ' для группы ' + groupId + '. ' + errors.join('\n'), 'ERROR');
+  }
+  if (result.counterPersons === 0 && errors.length === 0) {
+    result.message = 'В группе нет сотрудников, которым можно назначить руководителя.';
+    return result;
+  }
+  return finishGroupResult(result, 'Назначен руководитель для сотрудников', 200);
 }
 
-function rewardsUpdate(body) {
-  var excelData = getExcelRows(body)
-  var resultObj = {
-    counterPersons: 0,
-    notFoundPersons: [],
-    dublicatePersons: []
+// #endregion
+
+// #region Управление наставниками
+/** Проверяет, что для операции с наставниками переданы строки Excel. */
+function getMentorExcelRows(body) {
+  var rows = getExcelRows(body);
+  if (rows.length === 0) {
+    throw HttpError({ code: 400, message: 'Добавьте строки Excel для обработки.' });
   }
-
-  var persons = findRightPersons(excelData, resultObj, false);
-  var rightPerson;
-
-  for (var i = 0; i < excelData.length; i++) {
-    rightPerson = persons[i];
-
-    if (rightPerson === null) {
-      continue;
-    }
-
-    col_doc=tools.open_doc(rightPerson.id)
-    col_te=col_doc.TopElem
-    if(!IsEmptyValue(excelData[i].chick)) {
-      col_te.custom_elems.ObtainChildByKey('mentor_award_chick').value = excelData[i].chick
-    }
-    if(!IsEmptyValue(excelData[i].owl)) {
-      col_te.custom_elems.ObtainChildByKey('mentor_award_owl').value = excelData[i].owl
-    }
-    col_doc.Save()
-
-    resultObj.counterPersons++
-  }
-
-  return resultObj;
+  return rows;
 }
 
-function mentorsProfileUpdate(body) {
-  var excelData = getExcelRows(body)
-  var resultObj = {
-    counterPersons: 0,
-    notFoundPersons: [],
-    dublicatePersons: []
-  }
-
-  var persons = findRightPersons(excelData, resultObj, false);
-  var rightPerson;
-
-  for (var i = 0; i < excelData.length; i++) {
-    rightPerson = persons[i];
-
-    if (rightPerson === null) {
-      continue;
-    }
-
-    col_doc=tools.open_doc(rightPerson.id)
-    col_te=col_doc.TopElem
-    col_te.custom_elems.ObtainChildByKey('selection_procedure').value = excelData[i].mentor
-    col_doc.Save()
-    resultObj.counterPersons++
-  }
-  return resultObj;
-}
-
-function checkMentorsData(body) {
-  var excelData = getExcelRows(body)
-  var resultObj = {
-    success: true,
-    code: 200,
-    message: "Проверка выполнена",
+/** Готовит счётчики и списки результатов операции с наставниками. */
+function newMentorResult(totalRows) {
+  return {
+    totalRows: totalRows,
     counterPersons: 0,
     notFoundPersons: [],
     dublicatePersons: [],
-    rows: []
-  }
-  var conditions = [];
-  var oMentor;
+    unchangedPersons: [],
+    failedPersons: []
+  };
+}
 
-  if (excelData.length === 0) {
-    return resultObj;
-  }
+/** Сохраняет номер исходной строки, данные сотрудника и причину результата. */
+function mentorRowOutcome(row, person, reason) {
+  return {
+    excelRowNumber: row.excelRowNumber,
+    fullname: RValue(person.fullname),
+    position_name: RValue(person.position_name),
+    position_parent_name: RValue(person.position_parent_name),
+    reason: reason
+  };
+}
 
-  for (oMentor in excelData) {
-    conditions.push(
-      "(c.fullname = " + sqlText(oMentor.mentor) +
-      " AND c.position_name = " + sqlText(oMentor.mentor_position_name) + ")"
-    );
-  }
+/** Сохраняет карточку сотрудника, если хотя бы одно значение действительно изменилось. */
+function saveMentorFields(personId, changes) {
+  var doc = openTypedDoc(OptInt(personId), 'collaborator', 'Карточка сотрудника не найдена.');
+  var customFields = doc.TopElem.custom_elems;
+  var changed = false;
+  var change;
+  var previousField;
+  var previousValue;
+  var previousText;
+  var nextText;
 
-  var whereClause = conditions.join(" OR ");    
-
-  try {
-    var sqlStr = "\
-      SELECT\
-        c.fullname,\
-        c.position_name,\
-        LEFT(cc.data.value('(collaborator/custom_elems/custom_elem[name=\"mentor_award_chick\"])[1]/value', 'varchar(100)'), 10) AS mentor_award_chick,\
-        LEFT(cc.data.value('(collaborator/custom_elems/custom_elem[name=\"mentor_award_owl\"])[1]/value', 'varchar(100)'), 10) AS mentor_award_owl,\
-        LEFT(cc.data.value('(collaborator/custom_elems/custom_elem[name=\"selection_procedure\"])[1]/value', 'varchar(100)'), 10) AS selection_procedure\
-      FROM\
-        collaborators c\
-      LEFT JOIN\
-        collaborator cc\
-      ON\
-        c.id = cc.id\
-      WHERE " + whereClause
-    var mentorsData = selectAll(sqlStr)
-
-  } catch (error) {
-    log('Запрос данных наставников: ' + error, 'ERROR');
-    throw HttpError({ code: 500, message: 'Не удалось получить данные наставников.' });
-  }
-
-  try {
-    var foundMentors = mentorsData;
-    var foundMap = new Object();
-    var mentorKey
-    var frontMentorKey
-    
-    for (foundMentorsItem in foundMentors) {
-      mentorKey = foundMentorsItem.fullname + '|' + foundMentorsItem.position_name;
-      foundMap[mentorKey] = foundMentorsItem;
+  for (change in changes) {
+    previousField = customFields.GetOptChildByKey(change.code);
+    previousValue = previousField == undefined ? null : RValue(previousField.value);
+    previousText = previousValue === null || previousValue === undefined ? '' : '' + previousValue;
+    nextText = change.value === null || change.value === undefined ? '' : '' + change.value;
+    if (previousText !== nextText) {
+      customFields.ObtainChildByKey(change.code).value = change.value;
+      changed = true;
     }
+  }
 
-    for (excelMentor in excelData) {
-      frontMentorKey = excelMentor.mentor + '|' + excelMentor.mentor_position_name;
-      if (!foundMap.HasProperty(frontMentorKey)) {
-        resultObj.notFoundPersons.push({
-          mentor: excelMentor.mentor,
-          mentor_position_name: excelMentor.mentor_position_name,
-        });
+  if (changed) {
+    doc.Save();
+  }
+  return changed;
+}
+
+/**
+ * Применяет строки в порядке файла и продолжает работу с другими сотрудниками при сбое записи.
+ * После сбоя следующие строки того же сотрудника ждут повторной загрузки в исходном порядке.
+ */
+function updateMentorFields(body, fields, operation) {
+  var rows = getMentorExcelRows(body);
+  var result = newMentorResult(rows.length);
+  var persons = findRightPersons(rows, result, operation);
+  var blocked = {};
+  var errors = [];
+  var row;
+  var person;
+  var changes;
+  var field;
+  var value;
+  var invalid;
+  var key;
+  var blockedRow;
+
+  for (var index = 0; index < rows.length; index++) {
+    person = persons[index];
+    if (person === null) {
+      continue;
+    }
+    row = rows[index];
+    changes = [];
+    invalid = false;
+    for (field in fields) {
+      if (!field.skipEmpty && !row.HasProperty(field.input)) {
+        invalid = true;
+        break;
+      }
+      value = row.GetOptProperty(field.input, null);
+      if (!field.skipEmpty || !IsEmptyValue(value)) {
+        changes.push({ code: field.code, value: value });
       }
     }
 
-  } catch (error) {
-    log('Сопоставление наставников: ' + error, 'ERROR');
-    throw HttpError({ code: 500, message: 'Не удалось сопоставить данные наставников.' });
+    if (invalid) {
+      result.failedPersons.push(mentorRowOutcome(row, person, 'В строке отсутствует поле «Процедура отбора».'));
+      continue;
+    }
+    if (changes.length === 0) {
+      result.unchangedPersons.push(mentorRowOutcome(row, person, 'В строке нет значений наград для обновления.'));
+      continue;
+    }
+
+    key = 'person_' + person.id;
+    blockedRow = blocked.GetOptProperty(key);
+    if (blockedRow !== undefined) {
+      result.failedPersons.push(mentorRowOutcome(row, person, 'Сбой обновления этого сотрудника в строке '
+        + blockedRow + '. Загрузите его проблемные строки повторно в исходном порядке.'));
+      continue;
+    }
+
+    try {
+      if (saveMentorFields(person.id, changes)) {
+        result.counterPersons++;
+      } else {
+        result.unchangedPersons.push(mentorRowOutcome(row, person, 'В карточке уже указаны эти значения.'));
+      }
+    } catch (error) {
+      blocked.SetProperty(key, row.excelRowNumber);
+      result.failedPersons.push(mentorRowOutcome(row, person, 'Не удалось подтвердить сохранение. Загрузите строку повторно.'));
+      errors.push('Строка Excel ' + row.excelRowNumber + ', сотрудник ' + person.id + ': ' + error);
+    }
   }
 
-  resultObj.rows = mentorsData;
-
-  resultObj.counterPersons = excelData.length - resultObj.notFoundPersons.length
-
-  return resultObj;
+  if (errors.length > 0) {
+    log(operation + '. ' + errors.join('\n'), 'ERROR');
+  }
+  return result;
 }
 
+/** Записывает заполненные в Excel значения наград в карточки найденных наставников. */
+function rewardsUpdate(body) {
+  return updateMentorFields(body, [
+    { input: 'chick', code: 'mentor_award_chick', skipEmpty: true },
+    { input: 'owl', code: 'mentor_award_owl', skipEmpty: true }
+  ], 'Обновление наград наставников');
+}
+
+/** Записывает значение процедуры отбора, включая явную очистку поля пустой ячейкой. */
+function mentorsProfileUpdate(body) {
+  return updateMentorFields(body, [
+    { input: 'mentor', code: 'selection_procedure', skipEmpty: false }
+  ], 'Обновление профиля наставника');
+}
+
+/** Возвращает данные наставника по точному совпадению ФИО и должности для каждой строки Excel. */
+function checkMentorsData(body) {
+  var rows = getMentorExcelRows(body);
+  var result = newMentorResult(rows.length);
+  result.SetProperty('rows', []);
+  var persons = findRightPersons(rows, result, 'Проверка данных наставников', 'mentorCheck');
+  var person;
+
+  for (var index = 0; index < rows.length; index++) {
+    person = persons[index];
+    if (person === null) {
+      continue;
+    }
+    result.rows.push({
+      rowIndex: index,
+      excelRowNumber: rows[index].excelRowNumber,
+      fullname: RValue(person.fullname),
+      position_name: RValue(person.position_name),
+      mentor_award_chick: RValue(person.mentor_award_chick),
+      mentor_award_owl: RValue(person.mentor_award_owl),
+      selection_procedure: RValue(person.selection_procedure)
+    });
+  }
+
+  result.counterPersons = result.rows.length;
+  result.SetProperty('success', result.GetOptProperty('retry') === undefined);
+  result.SetProperty('code', 200);
+  result.SetProperty('message', 'Проверка выполнена');
+  return result;
+}
+
+// #endregion
+
+// #region Назначение адаптации
+// #region Проверки и подбор программ
+/** Проверяет дату начала адаптации и отклоняет неверный формат или будущую дату. */
+function getAdaptationStartDate(body) {
+  var value = body.GetOptProperty('startDate', '');
+  if (IsEmptyValue(value)) {
+    throw HttpError({ code: 400, message: 'Укажите дату начала адаптации.' });
+  }
+  var date = OptDate(value);
+  if (date == undefined || StrXmlDate(date, false) != value) {
+    throw HttpError({ code: 400, message: 'Укажите дату начала адаптации.' });
+  }
+  if (date > DateNewTime(Date(), 0, 0, 0)) {
+    throw HttpError({ code: 400, message: 'Дата начала адаптации не может быть позже сегодняшнего дня.' });
+  }
+  return date;
+}
+
+/** Загружает указанные поля каталога для набора ID и пропускает запрос при пустом наборе. */
+function adaptationCatalogByIds(catalog, field, ids, fields, filter) {
+  if (ArrayOptFirstElem(ids) == undefined) {
+    return [];
+  }
+  return ArraySelectAll(tools.xquery("for $e in " + catalog + "
+    where MatchSome($e/" + field + ", (" + ArrayMerge(ids, 'This', ',') + "))" + filter + "
+    return $e/Fields(" + fields + ")"
+  ));
+}
+
+/** Разбирает список ID семейств, разделённый точкой с запятой. */
+function getAdaptationFamilyIds(value) {
+  var raw = '' + value;
+  return ArraySelect(ArrayExtract(raw.split(';'), 'OptInt(This)'), 'This != undefined');
+}
+
+/**
+ * Загружает правила подбора типовых программ и существующие карточки адаптации для пакета
+ * сотрудников.
+ */
+function getAdaptationRules(persons) {
+  var positionIds = ArrayExtractKeys(ArraySelect(persons, 'This.position_id.HasValue'), 'position_id');
+  var positions = adaptationCatalogByIds('positions', 'id', ArraySelectDistinct(positionIds),
+    "'id','position_common_id','position_family_id'", '');
+  var commonIds = ArrayExtractKeys(ArraySelect(positions, 'This.position_common_id.HasValue'), 'position_common_id');
+  var positionCommons = adaptationCatalogByIds('position_commons', 'id', ArraySelectDistinct(commonIds),
+    "'id','position_familys'", '');
+  var familyIds = ArrayExtractKeys(ArraySelect(positions, 'This.position_family_id.HasValue'), 'position_family_id');
+  var positionCommon;
+  for (positionCommon in ArraySelect(positionCommons, 'This.position_familys.HasValue')) {
+    familyIds = ArrayUnion(familyIds, getAdaptationFamilyIds(positionCommon.position_familys));
+  }
+
+  var subdivisionIds = ArrayExtractKeys(ArraySelect(persons, 'This.position_parent_id.HasValue'), 'position_parent_id');
+  var subdivisionGroups = adaptationCatalogByIds('subdivision_group_subdivisions', 'subdivision_id',
+    ArraySelectDistinct(subdivisionIds), "'subdivision_id','subdivision_group_id'", '');
+  var groupIds = ArrayExtractKeys(subdivisionGroups, 'subdivision_group_id');
+  var requirementIds = ArrayUnion(ArrayExtractKeys(positionCommons, 'id'), familyIds);
+  requirementIds = ArraySelectDistinct(ArrayUnion(requirementIds, groupIds));
+  var requirements = adaptationCatalogByIds('object_requirements', 'object_id', requirementIds,
+    "'object_id','additional_param','requirement_object_id'", " and $e/requirement_object_type = 'typical_development_program'");
+  var personIds = ArraySelectDistinct(ArrayExtractKeys(persons, 'id'));
+  var existing = adaptationCatalogByIds('career_reserves', 'person_id', personIds,
+    "'id','person_id','status','start_date'", " and $e/position_type = 'adaptation'");
+
+  return {
+    positions: positions,
+    positionCommons: positionCommons,
+    subdivisionGroups: subdivisionGroups,
+    requirements: requirements,
+    existing: existing
+  };
+}
+
+/**
+ * Подбирает уникальные программы по типовой должности, семействам и группам подразделений с
+ * правилами ext или any.
+ */
+function getAdaptationProgramIds(person, rules) {
+  var requirementIds = [];
+  var position;
+  var positionCommon;
+  if (person.position_id.HasValue) {
+    position = ArrayOptFindByKey(rules.positions, person.position_id, 'id');
+  }
+
+  if (position != undefined && position.position_common_id.HasValue) {
+    positionCommon = ArrayOptFindByKey(rules.positionCommons, position.position_common_id, 'id');
+    if (positionCommon != undefined) {
+      requirementIds.push(positionCommon.id.Value);
+    }
+    if (position.position_family_id.HasValue) {
+      requirementIds.push(position.position_family_id);
+    }
+    if (positionCommon != undefined && positionCommon.position_familys.HasValue) {
+      requirementIds = ArrayUnion(requirementIds, getAdaptationFamilyIds(positionCommon.position_familys));
+    }
+  }
+
+  if (person.position_parent_id.HasValue) {
+    requirementIds = ArrayUnion(requirementIds, ArrayExtractKeys(
+      ArraySelectByKey(rules.subdivisionGroups, person.position_parent_id, 'subdivision_id'), 'subdivision_group_id'));
+  }
+  if (ArrayOptFirstElem(requirementIds) == undefined) {
+    return [];
+  }
+
+  var requirements = ArrayIntersect(rules.requirements, requirementIds, 'This.object_id', 'This');
+  requirements = ArraySelect(requirements, "This.additional_param == 'ext' || This.additional_param == 'any'");
+  return ArrayExtractKeys(ArraySelectDistinct(requirements, 'This.requirement_object_id'), 'requirement_object_id');
+}
+
+/** Находит действующую карточку или карточку с недавней либо будущей датой начала. */
+function getExistingAdaptation(personId, rules, today) {
+  var existing = ArraySelectByKey(rules.existing, personId, 'person_id');
+  var active;
+  var entry;
+  for (entry in existing) {
+    if (entry.start_date.HasValue && (entry.start_date.Value > today
+        || (DateToRawSeconds(today) - DateToRawSeconds(entry.start_date.Value)) / 86400 <= CONFIG.ADAPTATION.RECENT_DAYS)) {
+      return entry;
+    }
+    if (entry.status.Value == 'active') {
+      active = entry;
+    }
+  }
+  return active;
+}
+
+// #endregion
+
+// #region Руководитель, наставники и администраторы
+/** Находит ID типа руководителя или наставника по коду из справочника. */
+function getAdaptationBossTypeId(types, code) {
+  var type = ArrayOptFindByKey(types, code, 'code');
+  return type == undefined ? 0 : OptInt(type.id, 0);
+}
+
+/**
+ * Ищет супервайзера среди руководителей подразделения сотрудника и родительских подразделений.
+ */
+function getAdaptationSupervisor(subdivisionId) {
+  if (subdivisionId === 0) {
+    return 0;
+  }
+  var managers = tools.xquery("sql:
+    WITH RecursiveCTE AS (
+      SELECT id, parent_object_id FROM subdivisions WHERE id = " + subdivisionId + "
+      UNION ALL
+      SELECT s.id, s.parent_object_id FROM subdivisions s
+      INNER JOIN RecursiveCTE rcte ON s.id = rcte.parent_object_id
+    )
+    SELECT m.value('(./person_id)[1]', 'varchar(max)') person_id,
+      m.value('(./boss_type_id)[1]', 'varchar(max)') boss_type_id
+    FROM RecursiveCTE rcte
+    JOIN subdivision s ON s.id = rcte.id
+    OUTER APPLY s.data.nodes('subdivision/func_managers/func_manager') AS managers(m);
+  ");
+  var supervisorTypeId = OptInt(CONFIG.ADAPTATION.SUPERVISOR_SUBDIVISION_TYPE_ID, 0);
+  var manager;
+  for (manager in managers) {
+    if (OptInt(manager.boss_type_id, 0) == supervisorTypeId) {
+      return OptInt(manager.person_id, 0);
+    }
+  }
+  return 0;
+}
+
+/** Проверяет членство найденного супервайзера в настроенной группе. */
+function isAdaptationSupervisorAllowed(supervisorId, groupId) {
+  var group = openTypedDoc(groupId, 'group', 'Группа супервайзеров наставников не найдена.');
+  return group.TopElem.collaborators.ChildByKeyExists(supervisorId);
+}
+
+/**
+ * Добавляет причину в результат строки и готовит запись с техническими подробностями для журнала.
+ */
+function addAdaptationIssue(outcome, errors, message, error) {
+  if (ArrayOptFind(outcome.issues, 'This == ' + CodeLiteral(message)) == undefined) {
+    outcome.issues.push(message);
+  }
+  errors.push('Строка Excel ' + outcome.excelRowNumber + ', сотрудник ' + outcome.personId
+    + ', адаптация ' + outcome.adaptationId + '. ' + message + ' ' + error);
+}
+
+/** Добавляет ответственного в карточку адаптации и заполняет данные сотрудника и тип роли. */
+function addAdaptationTutor(plan, tutorId, bossTypeId) {
+  var tutor = plan.tutors.ObtainChildByKey(tutorId);
+  tools.common_filling('collaborator', tutor, tutorId);
+  if (bossTypeId !== 0) {
+    tutor.boss_type_id = bossTypeId;
+  }
+}
+
+/** Добавляет в карточку руководителя, наставника и допущенного супервайзера. */
+function fillAdaptationTutors(plan, collaborator, runtime, outcome, errors) {
+  var directBossId = 0;
+  var boss;
+  try {
+    boss = tools.get_uni_user_boss(collaborator);
+    if (boss != undefined) {
+      directBossId = OptInt(boss.id, 0);
+    }
+    if (directBossId !== 0) {
+      addAdaptationTutor(plan, directBossId, runtime.directBossTypeId);
+    }
+  } catch (error) {
+    addAdaptationIssue(outcome, errors, 'Не удалось назначить непосредственного руководителя.', error);
+  }
+
+  try {
+    if (runtime.tutorTypeId !== 0) {
+      var tutor = ArrayOptFindByKey(collaborator.func_managers, runtime.tutorTypeId, 'boss_type_id');
+      if (tutor != undefined) {
+        addAdaptationTutor(plan, OptInt(tutor.person_id), runtime.tutorTypeId);
+      }
+    }
+  } catch (error) {
+    addAdaptationIssue(outcome, errors, 'Не удалось назначить наставника.', error);
+  }
+
+  try {
+    var supervisorId = getAdaptationSupervisor(OptInt(collaborator.position_parent_id, 0));
+    if (supervisorId !== 0 && isAdaptationSupervisorAllowed(supervisorId, runtime.supervisorGroupId)) {
+      addAdaptationTutor(plan, supervisorId, runtime.supervisorTypeId);
+    }
+  } catch (error) {
+    addAdaptationIssue(outcome, errors, 'Не удалось назначить супервайзера наставника.', error);
+  }
+  return directBossId;
+}
+
+/** Сохраняет состав ответственных для уведомлений до добавления администраторов адаптации. */
+function getAdaptationNotificationTutors(tutors) {
+  var recipients = [];
+  var tutor;
+  for (tutor in tutors) {
+    recipients.push({
+      id: OptInt(tutor.person_id, 0),
+      bossTypeId: OptInt(tutor.boss_type_id, 0),
+      fullname: '' + tutor.person_fullname
+    });
+  }
+  return recipients;
+}
+
+/**
+ * Загружает состав группы администраторов один раз за запрос и добавляет её участников в план.
+ */
+function fillAdaptationAdmins(plan, runtime) {
+  if (!runtime.HasProperty('admins')) {
+    if (runtime.adminGroupId === 0) {
+      throw new Error('В параметрах шаблона не задана группа администраторов адаптации.');
+    }
+    runtime.SetProperty('admins', selectAll("
+      SELECT DISTINCT c.id
+      FROM group_collaborators gc
+      INNER JOIN collaborators c ON c.id = gc.collaborator_id
+      WHERE gc.group_id = " + runtime.adminGroupId
+    ));
+  }
+  var admin;
+  for (admin in runtime.admins) {
+    addAdaptationTutor(plan, OptInt(admin.id), runtime.adminTypeId);
+  }
+}
+
+// #endregion
+
+// #region Формирование плана, обучение и уведомления
+/** Возвращает автоназначение задачам первой программы, для которых его временно отключили. */
+function restoreAdaptationAutoAppointment(programId, taskIds) {
+  var doc = tools.open_doc(programId);
+  var task;
+  var changed = false;
+  for (task in doc.TopElem.tasks) {
+    if (ArrayOptFind(taskIds, 'This == ' + CodeLiteral(RValue(task.id))) != undefined
+        && task.auto_appoint_learning.Value != true) {
+      task.auto_appoint_learning = true;
+      changed = true;
+    }
+  }
+  if (changed) {
+    doc.Save();
+  }
+}
+
+/**
+ * Применяет типовые программы штатной библиотекой и после вызова пытается восстановить флаги
+ * автоназначения первой программы.
+ */
+function assignAdaptationProgramTasks(doc, programIds, firstProgramId, outcome, errors) {
+  var program = tools.open_doc(firstProgramId);
+  var disabledTaskIds = [];
+  var task;
+  var result;
+  var assignmentFailed = false;
+  var assignmentError;
+
+  // Штатная библиотека читает флаги из карточки первой программы.
+  try {
+    for (task in program.TopElem.tasks) {
+      if (task.auto_appoint_learning.Value == true) {
+        disabledTaskIds.push(RValue(task.id));
+        task.auto_appoint_learning = false;
+      }
+    }
+    if (disabledTaskIds.length > 0) {
+      program.Save();
+    }
+
+    result = tools.call_code_library_method('libTalentPool', 'AssignTypicalPrograms', [doc.DocID, doc, programIds]);
+    if (result == undefined) {
+      throw new Error('AssignTypicalPrograms не вернул результат.');
+    }
+    if (OptInt(result.error, 1) !== 0) {
+      throw new Error('AssignTypicalPrograms: ' + result.errorText);
+    }
+  } catch (error) {
+    assignmentFailed = true;
+    assignmentError = error;
+  }
+  if (disabledTaskIds.length > 0) {
+    try {
+      restoreAdaptationAutoAppointment(firstProgramId, disabledTaskIds);
+    } catch (error) {
+      addAdaptationIssue(outcome, errors, 'Не удалось восстановить автоназначение в типовой программе.',
+        'Типовая программа ' + firstProgramId + ': ' + error);
+    }
+  }
+
+  if (assignmentFailed) {
+    throw assignmentError;
+  }
+  return disabledTaskIds;
+}
+
+/** Извлекает ID назначения из числа или карточки, возвращённых WebSoft. */
+function getAdaptationLearningId(assignment) {
+  if (assignment === null || assignment === undefined) {
+    throw new Error('Платформа не подтвердила назначение обучения.');
+  }
+  var id = OptInt(assignment);
+  if (id === undefined) {
+    id = OptInt(assignment.DocID, 0);
+  }
+  if (id === 0) {
+    throw new Error('Платформа не вернула идентификатор назначения обучения.');
+  }
+  return id;
+}
+
+/**
+ * Переводит задачи с наступившей датой в работу, назначает нужные курсы и тесты первой программы
+ * и сохраняет план.
+ */
+function activateAdaptationTasks(doc, collaborator, firstProgramId, disabledTaskIds, outcome, errors) {
+  var plan = doc.TopElem;
+  var creationDay = DateNewTime(Date(plan.doc_info.creation.date), 0, 0, 0);
+  var personId = OptInt(plan.person_id);
+  var task;
+  var objectId;
+  var assignment;
+  var assessment;
+  plan.status = 'active';
+
+  for (task in plan.tasks) {
+    if (!task.start_date.HasValue) {
+      continue;
+    }
+    try {
+      if (creationDay >= DateNewTime(Date(task.start_date), 0, 0, 0)) {
+        task.status = 'active';
+      }
+      if (task.status.Value != 'active' || OptInt(task.typical_development_program_id, 0) != firstProgramId
+          || ArrayOptFind(disabledTaskIds, 'This == ' + CodeLiteral(RValue(task.typical_development_program_task_id))) == undefined) {
+        continue;
+      }
+
+      objectId = OptInt(task.object_id, 0);
+      if (task.type.Value == 'learning') {
+        assignment = tools.activate_course_to_person(personId, objectId, null, collaborator);
+        task.active_learning_id = getAdaptationLearningId(assignment);
+      } else if (task.type.Value == 'test_learning') {
+        assessment = openTypedDoc(objectId, 'assessment', 'Тест не найден.');
+        assignment = tools.activate_test_to_person(personId, objectId, null, collaborator, assessment.TopElem);
+        task.active_test_learning_id = getAdaptationLearningId(assignment);
+      }
+    } catch (error) {
+      addAdaptationIssue(outcome, errors, 'Не удалось выполнить автоматическое назначение или изменить статус задачи.',
+        'Задача ' + task.id + ': ' + error);
+    }
+  }
+
+  if (!plan.plan_readiness_date.HasValue) {
+    var latest = ArrayOptMax(ArraySelect(plan.tasks, 'This.plan_date.HasValue'), 'plan_date');
+    if (latest != undefined) {
+      plan.plan_readiness_date = latest.plan_date;
+    }
+  }
+  doc.Save();
+}
+
+/**
+ * Формирует уведомления о назначении сотруднику, руководителю и наставникам. При отсутствии
+ * руководителя уведомляет администраторов.
+ */
+function sendAdaptationNotifications(doc, collaborator, directBossId, tutors, runtime, outcome, errors) {
+  var planId = doc.DocID;
+  var personId = OptInt(doc.TopElem.person_id);
+  var notifications = CONFIG.ADAPTATION.NOTIFICATIONS;
+
+  try {
+    if (!IsEmptyValue(RValue(collaborator.email))) {
+      tools.create_notification(OptInt(notifications.EMPLOYEE), personId, '', planId, collaborator, doc.TopElem);
+    } else if (directBossId !== 0) {
+      tools.create_notification(OptInt(notifications.EMPLOYEE_WITHOUT_EMAIL), directBossId, '', planId);
+    }
+  } catch (error) {
+    addAdaptationIssue(outcome, errors, 'Не удалось отправить уведомление о назначении сотруднику.', error);
+  }
+
+  try {
+    if (directBossId !== 0) {
+      tools.create_notification(OptInt(notifications.DIRECT_BOSS), directBossId, '', personId, null, doc.TopElem);
+    } else {
+      var admins = openTypedDoc(runtime.adminGroupId, 'group', 'Группа администраторов адаптации не найдена.');
+      var admin;
+      for (admin in admins.TopElem.collaborators) {
+        try {
+          tools.create_notification(OptInt(notifications.EMPLOYEE_WITHOUT_BOSS), OptInt(admin.collaborator_id), '', planId);
+        } catch (error) {
+          addAdaptationIssue(outcome, errors, 'Не удалось уведомить администратора об отсутствии руководителя.', error);
+        }
+      }
+    }
+  } catch (error) {
+    addAdaptationIssue(outcome, errors, 'Не удалось отправить уведомление руководителю или администраторам.', error);
+  }
+
+  var tutor;
+  var tutorDoc;
+  for (tutor in tutors) {
+    try {
+      tutorDoc = openTypedDoc(tutor.id, 'collaborator', 'Наставник не найден.');
+      if (!IsEmptyValue(RValue(tutorDoc.TopElem.email))) {
+        if (tutor.bossTypeId == OptInt(CONFIG.ADAPTATION.TUTOR_NOTICE_TYPE_ID)) {
+          tools.create_notification(OptInt(notifications.TUTOR), tutor.id, '', planId);
+        }
+      } else if (directBossId !== 0) {
+        tools.create_notification(OptInt(notifications.TUTOR_WITHOUT_EMAIL), directBossId, tutor.fullname, planId);
+      }
+    } catch (error) {
+      addAdaptationIssue(outcome, errors, 'Не удалось отправить уведомление о назначении наставника.',
+        'Наставник ' + tutor.id + ': ' + error);
+    }
+  }
+}
+
+/**
+ * Сохраняет карточку сотрудника, подтверждает формирование задач и запускает обучение и
+ * уведомления. Отмечает частичный результат при сбое после сохранения.
+ */
+function createAdaptationPlan(person, collaborator, startDate, programIds, runtime, result, outcome, errors) {
+  var doc = OpenNewDoc('x-local://wtv/wtv_career_reserve.xmd');
+  doc.BindToDb();
+  var plan = doc.TopElem;
+  plan.person_id = person.id;
+  plan.status = 'active';
+  tools.common_filling('collaborator', plan, person.id, collaborator);
+  plan.start_date = startDate;
+  plan.readiness_percent = 0;
+  plan.position_type = 'adaptation';
+  plan.position_name = collaborator.position_name;
+  plan.subdivision_id = collaborator.position_parent_id;
+  plan.autocalculate_readiness_percent = false;
+
+  var directBossId = fillAdaptationTutors(plan, collaborator, runtime, outcome, errors);
+  var notificationTutors = getAdaptationNotificationTutors(plan.tutors);
+
+  try {
+    fillAdaptationAdmins(plan, runtime);
+  } catch (error) {
+    addAdaptationIssue(outcome, errors, 'Не удалось назначить администраторов адаптации.', error);
+  }
+
+  doc.Save();
+  outcome.adaptationId = '' + doc.DocID;
+  outcome.status = 'partial';
+  result.countCreateAdapt++;
+
+  var firstProgramId = OptInt(ArrayFirstElem(programIds));
+  var disabledTaskIds = assignAdaptationProgramTasks(doc, programIds, firstProgramId, outcome, errors);
+  var savedPlan = openTypedDoc(doc.DocID, 'career_reserve', 'Карточка адаптации не найдена.');
+  if (ArrayOptFirstElem(savedPlan.TopElem.tasks) == undefined) {
+    throw new Error('После применения типовых программ в карточке нет задач.');
+  }
+
+  try {
+    activateAdaptationTasks(savedPlan, collaborator, firstProgramId, disabledTaskIds, outcome, errors);
+  } catch (error) {
+    addAdaptationIssue(outcome, errors, 'Не удалось сохранить статусы, назначения обучения или срок готовности.', error);
+  }
+
+  sendAdaptationNotifications(savedPlan, collaborator, directBossId, notificationTutors, runtime, outcome, errors);
+  if (outcome.issues.length === 0) {
+    outcome.status = 'assigned';
+  }
+}
+
+// #endregion
+
+/**
+ * Проверяет условия назначения адаптации и собирает результаты по исходным строкам Excel.
+ */
 function assignAdaptation(body) {
-  var resultObj = {
+  var startDate = getAdaptationStartDate(body);
+  var excelData = getExcelRows(body);
+  if (excelData.length === 0) {
+    throw HttpError({ code: 400, message: 'Добавьте строки с сотрудниками.' });
+  }
+  var result = {
+    startDate: StrXmlDate(startDate, false),
     countCreateAdapt: 0,
     notFoundPersons: [],
     dublicatePersons: [],
     notFoundProgramm: [],
     haveAProgramm: [],
-    haventPosDate: []
+    haventPosDate: [],
+    outcomes: []
+  };
+  var persons = findRightPersons(excelData, result, 'Назначение адаптации', 'adaptation');
+  var person;
+  var hasMatches = false;
+  for (person in persons) {
+    if (person !== null) {
+      hasMatches = true;
+      break;
+    }
   }
-  var aProgramChoice = ["position_common", "position_family", "subdivision_group"]
-  var excelData = getExcelRows(body)
-  var xarrCollaborators = []
-  var xarrPositions = new Array();
-  var xarrPositionCommons = new Array();
-  var arrPositionFamilyIds = new Array();
-  var arrObjectRequiraments = new Array();
-  var xarrSubdivisionGroups = new Array();
-  var xarrObjectRequiraments = new Array();
-  var days_for_check = 20; // Проверять, была ли адаптация за последние N дней
-  var sAdaptationType = "ext";
-  var dStartDate = DateNewTime(Date(body.startDate), 0, 0, 0);
-  var aTutors = [4, 5]
-  var int_hire_date_days = 20; // кол-во дней с даты приема
-  var int_position_date_days = 20; // кол-во дней с даты вступления в должность
-  var aSendTypes = [1, 2, 3];
-  var iPersonNotificationID = OptInt("7146169092266397766"); 
-  var iTutorNotificationID = OptInt("7146169629248269491");
-  var iBossNomailNotificationID = OptInt("6992442901426592165");
-  var iAdminNobossNotificationID = OptInt("6993074572807339018");
-  var iTutorAppointmentNotificationID = OptInt("6993074572807339059");
-  var iBossTutorNomailNotificationID = OptInt("6993074572807339106");
-
-  var iGroupSuperviserID = OptInt(getParam("group_superviser"));
-  var iGroupAdminsID = OptInt(getParam("admin_adaptation_group"));
-  var INT_GROUP_SALES = OptInt(getParam("int_group_sales_id"));
-  var INT_GROUP_NOT_SALES = OptInt(getParam("int_group_not_sales_id"));
-  var INT_GROUP_LOGIST = OptInt(getParam('int_group_logist_id'));
-  var INT_GROUP_LOGIST_CUD = OptInt(getParam('int_group_logist_cud_id'));
-
-  function getSuperviser(subdivision_id) {
-    var managers = XQuery("sql:
-      WITH RecursiveCTE AS (
-          SELECT 
-            id, 
-            name, 
-            parent_object_id
-          FROM 
-            subdivisions
-          WHERE 
-            id = "+subdivision_id+"
-      
-          UNION ALL
-      
-          SELECT 
-            s.id, 
-            s.name, 
-            s.parent_object_id
-          FROM 
-            subdivisions s
-          INNER JOIN 
-            RecursiveCTE rcte ON s.id = rcte.parent_object_id
-      )
-      SELECT 
-        rcte.id AS subdivision_id,
-        rcte.name AS subdivision_name,
-        rcte.parent_object_id,
-        m.value('(./person_id)[1]', 'varchar(max)') person_id,
-        m.value('(./person_fullname)[1]', 'varchar(max)') person_fullname,
-        m.value('(./boss_type_id)[1]', 'varchar(max)') boss_type_id
-      FROM 
-        RecursiveCTE rcte
-      JOIN 
-        subdivision s ON s.id = rcte.id
-      OUTER APPLY 
-        s.data.nodes('subdivision/func_managers/func_manager') AS managers(m); 
-      ")
-
-      var superviserType = OptInt("7105332651422086498");
-
-      for (manager in managers) {
-          if (String(manager.boss_type_id) == String(superviserType)) {
-              return manager.person_id;
-          }
-      }
-      return undefined;
+  if (!hasMatches) {
+    return result;
   }
 
-  function getPersonFromGroup(group_id) {
-    var query = ArraySelectAll(XQuery("sql:
-    SELECT
-    cols.id,   
-        cols.fullname,
-        cols.position_id,
-        cols.position_name,
-        cols.position_parent_id,
-        cols.position_parent_name,
-        cols.org_id,
-        cols.org_name
-    FROM group_collaborators gc
-    JOIN collaborators cols ON cols.id = gc.collaborator_id
-    WHERE gc.group_id = "+group_id+""))
-    return query;
-  }
+  var types = ArraySelectAll(tools.xquery("for $e in boss_types
+    where MatchSome($e/code, ('main','talent_pool_tutor','superviser_tutor','talent_pool_administrator'))
+    return $e/Fields('id','code')"
+  ));
+  var runtime = {
+    directBossTypeId: getAdaptationBossTypeId(types, 'main'),
+    tutorTypeId: getAdaptationBossTypeId(types, 'talent_pool_tutor'),
+    supervisorTypeId: getAdaptationBossTypeId(types, 'superviser_tutor'),
+    adminTypeId: getAdaptationBossTypeId(types, 'talent_pool_administrator'),
+    supervisorGroupId: OptInt(getParam('group_superviser'), 0),
+    adminGroupId: OptInt(getParam('admin_adaptation_group'), 0)
+  };
+  var today = Date();
+  var seen = {};
+  var errors = [];
+  var batchEnd = 0;
+  var batchPersons;
+  var rules;
+  var rulesError;
+  var batchIndex;
+  var outcome;
+  var key;
+  var collaborator;
+  var programIds;
+  var existing;
+  var missingDates;
+  var message;
 
-  var persons = findRightPersons(excelData, resultObj, true);
-  var rightPerson;
-
-  for (rightPerson in persons) {
-
-    if (rightPerson === null) {
+  for (var index = 0; index < persons.length; index++) {
+    person = persons[index];
+    if (person === null) {
       continue;
     }
-    xarrCollaborators.push(rightPerson);
+    outcome = {
+      personId: '' + person.id,
+      fullname: '' + person.fullname,
+      excelRowNumber: excelData[index].excelRowNumber,
+      adaptationId: '',
+      status: 'failed',
+      reason: '',
+      issues: []
+    };
+    result.outcomes.push(outcome);
+    if (index >= batchEnd) {
+      batchEnd = index + CONFIG.PERSON_LOOKUP_BATCH_SIZE;
+      if (batchEnd > persons.length) {
+        batchEnd = persons.length;
+      }
+      batchPersons = [];
+      for (batchIndex = index; batchIndex < batchEnd; batchIndex++) {
+        if (persons[batchIndex] !== null) {
+          batchPersons.push(persons[batchIndex]);
+        }
+      }
+      rules = undefined;
+      try {
+        rules = getAdaptationRules(batchPersons);
+      } catch (error) {
+        rulesError = error;
+      }
+    }
+    if (rules === undefined) {
+      addAdaptationIssue(outcome, errors, 'Не удалось проверить типовые программы и действующую адаптацию. Повторите загрузку этой строки.', rulesError);
+      continue;
+    }
+
+    key = 'person_' + person.id;
+    if (seen.HasProperty(key)) {
+      outcome.status = 'skipped';
+      outcome.reason = 'Сотрудник повторяется в файле.';
+      continue;
+    }
+    seen.SetProperty(key, true);
+
+    try {
+      existing = getExistingAdaptation(person.id, rules, today);
+      if (existing != undefined) {
+        outcome.status = 'skipped';
+        outcome.adaptationId = '' + existing.id;
+        outcome.reason = 'У сотрудника уже есть карточка действующей или недавней адаптации.';
+        result.haveAProgramm.push(outcome.fullname);
+        continue;
+      }
+
+      collaborator = openTypedDoc(OptInt(person.id), 'collaborator', 'Карточка сотрудника не найдена.').TopElem;
+      missingDates = [];
+      if (IsEmptyValue(RValue(collaborator.hire_date))) {
+        missingDates.push('дата найма');
+      }
+      if (IsEmptyValue(RValue(collaborator.position_date))) {
+        missingDates.push('дата вступления в должность');
+      }
+      if (missingDates.length > 0) {
+        outcome.status = 'skipped';
+        outcome.reason = 'В карточке сотрудника не заполнены поля «' + missingDates.join('» и «') + '».';
+        result.haventPosDate.push(outcome.fullname);
+        continue;
+      }
+
+      programIds = getAdaptationProgramIds(person, rules);
+      if (ArrayOptFirstElem(programIds) == undefined) {
+        outcome.status = 'skipped';
+        outcome.reason = 'Для нового назначения не найдена подходящая типовая программа адаптации.';
+        result.notFoundProgramm.push(outcome.fullname);
+        continue;
+      }
+
+      createAdaptationPlan(person, collaborator, startDate, programIds, runtime, result, outcome, errors);
+    } catch (error) {
+      message = outcome.status === 'partial'
+        ? 'Карточка создана. Не удалось подтвердить формирование плана адаптации.'
+        : 'Не удалось подтвердить создание карточки адаптации.';
+      addAdaptationIssue(outcome, errors, message, error);
+    }
   }
 
-  if (xarrCollaborators.length === 0) {
-    return resultObj;
+  if (errors.length > 0) {
+    log('Назначение адаптации. ' + errors.join('\n'), 'ERROR');
   }
-
-  if (ArrayOptFind(aProgramChoice, "This == 'position_common' || This == 'position_family'") != undefined) {
-		xarrPositions = XQuery("for $elem_qc in positions where MatchSome( $elem_qc/id, ( " + ArrayMerge(xarrCollaborators, "This.position_id", ",") + " ) ) return $elem_qc/Fields('id','position_common_id','position_family_id')");
-
-		if (ArrayOptFind(xarrPositions, "This.position_common_id.HasValue") != undefined) {
-			xarrPositionCommons = XQuery("for $elem_qc in position_commons where MatchSome( $elem_qc/id, ( " + ArrayMerge(ArraySelect(ArraySelectDistinct(xarrPositions, "This.position_common_id"), "This.position_common_id.HasValue"), "This.position_common_id", ",") + " ) ) return $elem_qc/Fields('id','position_familys')");
-		}
-
-		if (ArrayOptFind(aProgramChoice, "This == 'position_common'") != undefined) {
-			arrObjectRequiraments = ArrayExtractKeys(xarrPositionCommons, "id");
-		}
-
-		if (ArrayOptFind(aProgramChoice, "This == 'position_family'") != undefined) {
-			if (ArrayOptFind(xarrPositions, "This.position_family_id.HasValue") != undefined) {
-				arrPositionFamilyIds = ArrayExtractKeys(ArraySelect(ArraySelectDistinct(xarrPositions, "This.position_family_id"), "This.position_family_id.HasValue"), "position_family_id");
-			}
-
-			if (ArrayOptFind(xarrPositionCommons, "This.position_familys.HasValue") != undefined) {
-				for (_pc in ArraySelect(xarrPositionCommons, "This.position_familys.HasValue")) {
-					arrPositionFamilyIds = ArrayUnion(arrPositionFamilyIds, ArrayExtract(String(_pc.position_familys).split(";"), "OptInt( This )"));
-				}
-				arrPositionFamilyIds = ArraySelectDistinct(arrPositionFamilyIds, "This");
-			}
-			arrObjectRequiraments = ArrayUnion(arrObjectRequiraments, arrPositionFamilyIds);
-		}
-	}
-
-	if (ArrayOptFind(aProgramChoice, "This == 'subdivision_group'") != undefined) {
-		xarrSubdivisionGroups = XQuery("for $elem_qc in subdivision_group_subdivisions where MatchSome( $elem_qc/subdivision_id, ( " + ArrayMerge(ArraySelect(ArraySelectDistinct(xarrCollaborators, "This.position_parent_id"), "This.position_parent_id.HasValue"), "This.position_parent_id", ",") + " ) ) return $elem_qc/Fields('subdivision_id','subdivision_group_id')");
-
-		if (ArrayOptFirstElem(xarrSubdivisionGroups) != undefined) {
-			arrObjectRequiraments = ArrayUnion(arrObjectRequiraments, ArrayExtractKeys(ArraySelectDistinct(xarrSubdivisionGroups, "subdivision_group_id"), "subdivision_group_id"));
-		}
-	}
-
-	if (ArrayOptFirstElem(arrObjectRequiraments) != undefined) {
-		xarrObjectRequiraments = XQuery("for $elem in object_requirements where MatchSome( $elem/object_id, ( " + ArrayMerge(arrObjectRequiraments, "This", ",") + " ) ) and $elem/requirement_object_type = 'typical_development_program' return $elem/Fields('object_id','additional_param','requirement_object_id')");
-	}
-
-	var xarrAdaptations = XQuery("for $elem_qc in career_reserves where MatchSome( $elem_qc/person_id, ( " + ArrayMerge(xarrCollaborators, "This.id", ",") + " ) ) return $elem_qc/Fields('id','person_id','position_type','status','start_date')");
-	xarrAdaptations = ArraySelectByKey(xarrAdaptations, "adaptation", "position_type");
-	var docCollaborator, arrTempObjectRequiramentIds, arrTempObjectRequirements, catAdaptation, docAdaptation, iAdaptationID, isHireDateEmpty, isPositionDateEmpty;
-	var catPosition = null;
-	var iCountCreated = 0;
-	var catPositionCommon = null;
-	var catTutorBossType = ArrayOptFirstElem(XQuery("for $elem in boss_types where $elem/code = 'talent_pool_tutor' return $elem"));
-	var catDirectBossType = ArrayOptFirstElem(XQuery("for $elem in boss_types where $elem/code = 'main' return $elem"));
-	var catSuperviserBossType = ArrayOptFirstElem(XQuery("for $elem in boss_types where $elem/code = 'superviser_tutor' return $elem"));
-	var catAdministratorBossType = ArrayOptFirstElem(XQuery("for $elem in boss_types where $elem/code = 'talent_pool_administrator' return $elem"));
-
-	for (_col in xarrCollaborators) {
-		try {
-			docCollaborator = tools.open_doc(_col.id);
-
-			if (docCollaborator == undefined) continue;
-
-			catPosition = null;
-			catPositionCommon = null;
-			arrTempObjectRequiramentIds = new Array();
-
-			isHireDateEmpty = IsEmptyValue(RValue(docCollaborator.TopElem.hire_date));
-			isPositionDateEmpty = IsEmptyValue(RValue(docCollaborator.TopElem.position_date));
-
-			if (isHireDateEmpty || isPositionDateEmpty) {
-				log("У сотрудника [" + _col.id + "] отсутствуют поля 'Дата найма' И/ИЛИ 'Дата встпуления в должность'. Адапатция не будет назначена");
-        resultObj.haventPosDate.push(String(_col.fullname))
-				continue;
-			}
-
-			for (_pc in aProgramChoice) {
-				switch (_pc) {
-					case "position_common":
-						if (catPosition == null) {
-							catPosition = ArrayOptFindByKey(xarrPositions, _col.position_id, "id");
-						}
-						if (catPosition == undefined || !catPosition.position_common_id.HasValue) {
-							continue;
-						}
-
-						if (catPositionCommon == null) {
-
-							catPositionCommon = ArrayOptFindByKey(xarrPositionCommons, catPosition.position_common_id, "id");
-						}
-
-						if (catPositionCommon == undefined) {
-							continue;
-						}
-						arrTempObjectRequiramentIds.push(catPositionCommon.id.Value);
-						break;
-
-					case "position_family":
-						if (catPosition == null) {
-							catPosition = ArrayOptFindByKey(xarrPositions, _col.position_id, "id");
-						}
-						if (catPosition == undefined || !catPosition.position_common_id.HasValue) {
-							continue;
-						}
-						if (catPosition.position_family_id.HasValue) {
-							arrTempObjectRequiramentIds.push(catPosition.position_family_id);
-						}
-						if (!catPosition.position_common_id.HasValue) {
-							continue;
-						}
-						if (catPositionCommon == null) {
-							catPositionCommon = ArrayOptFindByKey(xarrPositionCommons, catPosition.position_common_id, "id");
-						}
-						if (catPositionCommon == undefined || !catPositionCommon.position_familys.HasValue) {
-							continue;
-						}
-						arrTempObjectRequiramentIds = ArrayUnion(arrTempObjectRequiramentIds, ArrayExtract(String(catPositionCommon.position_familys).split(";"), "OptInt( This )"));
-
-						break;
-
-					case "subdivision_group":
-						if (_col.position_parent_id.HasValue) {
-							arrTempObjectRequiramentIds = ArrayUnion(arrTempObjectRequiramentIds, ArrayExtractKeys(ArraySelectByKey(xarrSubdivisionGroups, _col.position_parent_id, "subdivision_id"), "subdivision_group_id"));
-						}
-						break;
-				}
-			}
-
-			if (ArrayOptFirstElem(arrTempObjectRequiramentIds) == undefined) {
-				log("Автоматическое назначение адаптаций - для сотрудника " + _col.id + " не найдено типовых программ для назначения")
-        resultObj.notFoundProgramm.push(String(_col.fullname))
-				continue;
-			}
-			arrTempObjectRequirements = ArrayIntersect(xarrObjectRequiraments, arrTempObjectRequiramentIds, "This.object_id", "This");
-			arrTempObjectRequirements = ArraySelect(arrTempObjectRequirements, "This.additional_param == sAdaptationType || This.additional_param == 'any'");
-			if (ArrayOptFirstElem(arrTempObjectRequirements) == undefined) {
-				log("Автоматическое назначение адаптаций - для сотрудника " + _col.id + " не найдено типовых программ для назначения")
-        resultObj.notFoundProgramm.push(String(_col.fullname))
-				continue;
-			}
-			arrTempObjectRequirements = ArraySelectDistinct(arrTempObjectRequirements, "This.requirement_object_id");
-
-			docAdaptation = null;
-			catAdaptation = {}
-			allAdapts = ArraySelectByKey(xarrAdaptations, _col.id, "person_id");
-			hasRecentAdaptation = false;
-
-			if (ArrayCount(allAdapts) > 0) {
-				currentDate = Date();
-        resultObj.haveAProgramm.push(String(_col.fullname))
-				for (elem in allAdapts) {
-					if (days_for_check > 0 && elem.start_date.HasValue) {
-						daysDiff = (DateToRawSeconds(currentDate) - DateToRawSeconds(elem.start_date)) / 86400;
-						if (daysDiff <= days_for_check) {
-							hasRecentAdaptation = true;
-							break;
-						}
-					}
-
-					if (elem.status.Value == 'active') {
-						catAdaptation.status = 'active';
-						catAdaptation.id = elem.id;
-					}
-				}
-			}
-
-			if (hasRecentAdaptation) {
-				log("У сотрудника " + _col.id + " есть адаптации за последние " + days_for_check + " дней. Адаптация не будет назначена.");
-        // resultObj.haveAProgramm.push(String(_col.fullname))
-				continue;
-			}
-
-			if (!catAdaptation.HasProperty('status')) {
-				catAdaptation = undefined;
-			}
-
-			if (catAdaptation == undefined) {
-				docAdaptation = OpenNewDoc('x-local://wtv/wtv_career_reserve.xmd');
-				docAdaptation.BindToDb();
-				docAdaptation.TopElem.person_id = _col.id;
-				docAdaptation.TopElem.status = 'active';
-				tools.common_filling('collaborator', docAdaptation.TopElem, _col.id, docCollaborator.TopElem);
-				docAdaptation.TopElem.start_date = dStartDate;
-				docAdaptation.TopElem.readiness_percent = 0;
-				docAdaptation.TopElem.position_type = "adaptation";
-				docAdaptation.TopElem.position_name = docCollaborator.TopElem.position_name;
-				docAdaptation.TopElem.subdivision_id = docCollaborator.TopElem.position_parent_id;
-				docAdaptation.TopElem.autocalculate_readiness_percent = false;
-
-				// Назначение наставников 1С
-				try {
-					if (ArrayOptFind(aTutors, "This == 4") != undefined) {
-						oDirectBoss = tools.get_uni_user_boss(docCollaborator.TopElem)
-						directTutor = ArrayOptFind(docCollaborator.TopElem.func_managers, "This.boss_type_id == " + catTutorBossType.id)
-
-						if (oDirectBoss != undefined && oDirectBoss.id) {
-							adaptationDirectBoss = docAdaptation.TopElem.tutors.ObtainChildByKey(oDirectBoss.id);
-							tools.common_filling('collaborator', adaptationDirectBoss, oDirectBoss.id);
-							if (catDirectBossType != undefined) {
-								adaptationDirectBoss.boss_type_id = catDirectBossType.id;
-							}
-						}
-
-						if (directTutor != undefined) {
-							adaptationDirectTutor = docAdaptation.TopElem.tutors.ObtainChildByKey(directTutor.person_id);
-							tools.common_filling('collaborator', adaptationDirectTutor, directTutor.person_id);
-							if (catTutorBossType != undefined) {
-								adaptationDirectTutor.boss_type_id = catTutorBossType.id;
-							}
-						}
-					}
-				} catch (e) {
-					log(e.message + " 05.02.2024 #42423 Назначение наставников 1С")
-				}
-
-				try {
-					if (ArrayOptFind(aTutors, "This == 5") != undefined) {
-						oSuperviserBoss = getSuperviser(docCollaborator.TopElem.position_parent_id);
-
-						if (oSuperviserBoss != undefined) {
-							curUserID = oSuperviserBoss;
-							inSuperviserGroup = tools.is_by_group_id(iGroupSuperviserID);
-
-							if (tools_web.is_true(inSuperviserGroup)) {
-								adaptationSuperviserBoss = docAdaptation.TopElem.tutors.ObtainChildByKey(oSuperviserBoss);
-								tools.common_filling('collaborator', adaptationSuperviserBoss, oSuperviserBoss);
-								if (catSuperviserBossType != undefined) {
-									adaptationSuperviserBoss.boss_type_id = catSuperviserBossType.id;
-								}
-							}
-						}
-					}
-				} catch (e) {
-					log(e.message + "Назначение супервайзера наставника")
-				}
-
-				docAdaptation.Save();
-
-				iCountCreated++;
-        resultObj.countCreateAdapt = iCountCreated;
-				iAdaptationID = docAdaptation.DocID;
-
-        arrBossSendNotification = new Array();
-        for (_send_type in aSendTypes) {
-          switch (String(_send_type)) {
-            // уведомление сотруднику
-            case "1":
-              if (iPersonNotificationID != undefined)
-                try {
-                  if (docCollaborator.TopElem.email.Value == undefined || docCollaborator.TopElem.email.Value == "") {
-                    if (iBossNomailNotificationID != undefined) {
-                      oDirectBoss = tools.get_uni_user_boss(docCollaborator.TopElem)
-                      tools.create_notification(
-                        iBossNomailNotificationID,
-                        oDirectBoss.id.Value,
-                        "",
-                        iAdaptationID
-                      );
-                    }
-                  } else {
-                    tools.create_notification(iPersonNotificationID, _col.id, "", iAdaptationID, docCollaborator.TopElem, docAdaptation.TopElem);
-                  }
-                }
-              catch (err) {
-                log(err)
-              }
-              break;
-            // уведомление руководителю
-            case "2":
-              if (iTutorNotificationID != undefined) {
-                try {
-                  oDirectBoss = tools.get_uni_user_boss(docCollaborator.TopElem)
-                  if (oDirectBoss != undefined) {
-                    arrBossSendNotification.push(oDirectBoss.id.Value)
-                  } else if (iAdminNobossNotificationID != undefined) {
-                    arrAdmins = tools.open_doc(iGroupAdminsID).TopElem.collaborators
-                    for (oAdmin in arrAdmins) {
-                      tools.create_notification(
-                        iAdminNobossNotificationID,
-                        oAdmin.collaborator_id.Value,
-                        "",
-                        iAdaptationID
-                      );
-                    }
-                  }
-                } catch (e) {
-                  log(e.message)
-                }
-              }
-              break;
-            // уведомление наставнику
-            case "3":
-              try {
-                oDirectBoss = tools.get_uni_user_boss(docCollaborator.TopElem);
-                for (oTutor in docAdaptation.TopElem.tutors) {
-                  teTutor = tools.open_doc(oTutor.person_id).TopElem;
-                  if (teTutor.email.Value != undefined && teTutor.email.Value != "") {
-                    if(oTutor.boss_type_id == OptInt("5703809445382982252")) {
-                      tools.create_notification(
-                        iTutorAppointmentNotificationID,
-                        teTutor.id.Value,
-                        "",
-                        iAdaptationID
-                      );
-                    }
-                  } else {
-                    tools.create_notification(
-                      iBossTutorNomailNotificationID,
-                      oDirectBoss.id.Value,
-                      oTutor.person_fullname,
-                      iAdaptationID
-                    );
-                  }
-                }
-              } catch (e) {
-                log(e.message)
-              }
-              break;
-          }
-        }
-        for (_boss_id in ArraySelectDistinct(arrBossSendNotification, "This")) {
-          try {
-            tools.create_notification(iTutorNotificationID, _boss_id, "", _col.id, null, docAdaptation.TopElem);
-          } catch (err) {
-            log(err)
-          }
-        }
-
-        // назначение администраторов адаптации
-        try {
-          arrAdminGroup = getPersonFromGroup(iGroupAdminsID)
-          for(admin in arrAdminGroup) {
-            adaptationAdmins = docAdaptation.TopElem.tutors.ObtainChildByKey(admin.id)
-            tools.common_filling('collaborator', adaptationAdmins, admin.id)
-            if(catAdministratorBossType != undefined) {
-              adaptationAdmins.boss_type_id = catAdministratorBossType.id
-            }
-          }
-
-        } catch (error) {
-          log(error.message + "Назначение администраторов адаптации")
-        }
-
-				// Временное отключение автоназначения
-				arrDisabledAutoAppointmentTasks = []
-				try {
-					sTypicalDevelopmementProgramId = ArrayOptFirstElem(arrTempObjectRequirements).GetOptProperty("requirement_object_id").Value
-					docTypicalDevelopmementProgram = tools.open_doc(OptInt(sTypicalDevelopmementProgramId))
-					for (oTypicalTask in docTypicalDevelopmementProgram.TopElem.tasks) {
-						if (oTypicalTask.auto_appoint_learning.Value) {
-							oTypicalTask.auto_appoint_learning = false
-							arrDisabledAutoAppointmentTasks.push(oTypicalTask.id.Value)
-						}
-					}
-					docTypicalDevelopmementProgram.Save()
-				} catch (e) {
-					log(e.message + " 05.02.2024 Временное отключение автоназначения")
-				}
-
-				tools.call_code_library_method("libTalentPool", "AssignTypicalPrograms", [iAdaptationID, docAdaptation, ArrayExtract(arrTempObjectRequirements, "This.requirement_object_id")]);
-
-				// Установка статуса в работе и назначение курсов и тестов
-				try {
-					docAdaptation = tools.open_doc(docAdaptation.TopElem.id)
-					dAdaptationCreationDate = Date(docAdaptation.TopElem.doc_info.creation.date)
-					dAdaptationCreationDate = Date(Day(dAdaptationCreationDate) + '.' + Month(dAdaptationCreationDate) + '.' + Year(dAdaptationCreationDate) + ' 00:00')
-					docAdaptation.TopElem.status = 'active'
-					for (oTask in docAdaptation.TopElem.tasks) {
-						try {
-							dTaskStartDate = Date(oTask.start_date)
-							oTaskStartDate = Date(Day(dTaskStartDate) + '.' + Month(dTaskStartDate) + '.' + Year(dTaskStartDate) + ' 00:00')
-							if (dAdaptationCreationDate >= oTaskStartDate) {
-								oTask.status = 'active'
-							}
-							if (
-								oTask.status.Value == 'active' &&
-								ArrayOptFind(arrDisabledAutoAppointmentTasks, "This == " + XQueryLiteral(oTask.typical_development_program_task_id)) != undefined
-							) {
-								if (oTask.type.Value == 'learning') {
-									response = tools.activate_course_to_person(
-										docAdaptation.TopElem.person_id.Value,
-										oTask.object_id.Value
-									)
-									oTask.active_learning_id = response.TopElem.id
-
-								} else if (oTask.type.Value == 'test_learning') {
-									response = tools.activate_test_to_person(
-										docAdaptation.TopElem.person_id.Value,
-										oTask.object_id.Value
-									)
-									activeTestLearning = ArrayOptFirstElem(XQuery(
-										"for $elem in active_test_learnings where $elem/person_id = " + docAdaptation.TopElem.person_id.Value +
-										" and $elem/assessment_id = " + oTask.object_id.Value +
-										" return $elem"
-									))
-									oTask.active_test_learning_id = activeTestLearning.id
-								}
-							}
-						} catch (e) {
-							log("Установка статуса в работе и назначение курсов и тестов: " + e.message)
-						}
-					}
-
-					docAdaptation.Save()
-				} catch (e) {
-					log("Назначение статуса в работе: " + e.message)
-				}
-
-				// Восстановление автоназначения
-				try {
-					sTypicalDevelopmementProgramId = ArrayOptFirstElem(arrTempObjectRequirements).GetOptProperty("requirement_object_id").Value
-					docTypicalDevelopmementProgram = tools.open_doc(OptInt(sTypicalDevelopmementProgramId))
-					for (oTypicalTask in docTypicalDevelopmementProgram.TopElem.tasks) {
-						if (ArrayOptFind(arrDisabledAutoAppointmentTasks, "This == " + XQueryLiteral(oTypicalTask.id))) {
-							oTypicalTask.auto_appoint_learning = true
-						}
-					}
-					docTypicalDevelopmementProgram.Save()
-				} catch (e) {
-					log(e.message + "Восстановление автоназначения")
-				}
-
-				// Прикрепление профилей КПЭ к плану адаптации
-				try {
-          docAdaptation = tools.open_doc(docAdaptation.TopElem.id)
-          teAdaptation = docAdaptation.TopElem
-          xCollaborator = ArrayOptFirstElem(
-            XQuery("for $elem in collaborators where $elem/id = " + teAdaptation.person_id + " return $elem")
-          )
-          if (!xCollaborator.hire_date.Value || !xCollaborator.position_date.Value) {
-            log('У сотрудника ' + xCollaborator.id + ' нет даты приема!')
-          }
-          isCollaboratorNew = ((DateToRawSeconds(teAdaptation.start_date.Value) - DateToRawSeconds(xCollaborator.hire_date.Value)) / 86400) <= int_hire_date_days
-          isCollaboratorTransfered = ((DateToRawSeconds(teAdaptation.start_date.Value) - DateToRawSeconds(xCollaborator.position_date.Value)) / 86400) <= int_position_date_days
-          isCollaboratorSales = ArrayOptFind(
-            tools.open_doc(INT_GROUP_SALES).TopElem.collaborators,
-            "This.collaborator_id == " + xCollaborator.id.Value
-          ) != undefined
-          isCollaboratorNotSales = ArrayOptFind(
-            tools.open_doc(INT_GROUP_NOT_SALES).TopElem.collaborators,
-            "This.collaborator_id == " + xCollaborator.id.Value
-          ) != undefined
-          isCollaboratorLogist = ArrayOptFind(
-            tools.open_doc(INT_GROUP_LOGIST).TopElem.collaborators,
-            "This.collaborator_id == " + xCollaborator.id.Value
-          ) != undefined
-          isCollaboratorLogistCud = ArrayOptFind(
-            tools.open_doc(INT_GROUP_LOGIST_CUD).TopElem.collaborators,
-            "This.collaborator_id == " + xCollaborator.id.Value
-          ) != undefined
-
-          oKpiSearchParams = {
-            'Новый сотрудник': false,
-            'Переведенный сотрудник': false,
-            'Продающий': false,
-            'Непродающий': false,
-            'Логист': false,
-            'ЛогистЦУД': false
-          }
-
-          if (isCollaboratorNew) {
-            oKpiSearchParams['Новый сотрудник'] = true
-          } else if (isCollaboratorTransfered) {
-            oKpiSearchParams['Переведенный сотрудник'] = true
-          }
-
-          if (isCollaboratorSales) {
-            oKpiSearchParams['Продающий'] = true
-          } else if (isCollaboratorNotSales) {
-            oKpiSearchParams['Непродающий'] = true
-          } else if (isCollaboratorLogist) {
-            oKpiSearchParams['Логист'] = true
-          } else if (isCollaboratorLogistCud) {
-            oKpiSearchParams['ЛогистЦУД'] = true
-          }
-
-          xarrKpiProfiles = XQuery("for $elem in kpi_profiles return $elem")
-          for (xKpiProfile in xarrKpiProfiles) {
-
-            docKpiProfile = tools.open_doc(xKpiProfile.id)
-            if (docKpiProfile != undefined) {
-              isKpiFit = true
-              for (xKnowledgePart in docKpiProfile.TopElem.knowledge_parts) {
-
-                if (
-                  oKpiSearchParams.GetOptProperty(xKnowledgePart.knowledge_part_name.Value) != undefined &&
-                  !oKpiSearchParams.GetOptProperty(xKnowledgePart.knowledge_part_name.Value)
-                ) {
-                  isKpiFit = false
-                }
-              }
-
-              if (isKpiFit) {
-                oPeriod = ArrayOptFind(docKpiProfile.TopElem.knowledge_parts, "StrContains(This.knowledge_part_name, 'месяц', true)")
-                if (oPeriod != undefined) {
-                  sPeriod = oPeriod.knowledge_part_name.Value.split(' ')[0]
-                  if (sPeriod == "1") {
-                    /* oKpiProfileInAdaptaion = teAdaptation.custom_elems.ObtainChildByKey('kpi_profile_30')
-                    oKpiProfileInAdaptaion.value = xKpiProfile.id.Value */
-
-                  } else if (sPeriod == "2" || sPeriod == "3") {
-                    oKpiProfileInAdaptaion = teAdaptation.custom_elems.ObtainChildByKey('kpi_profile_60_90')
-                    oKpiProfileInAdaptaion.value = xKpiProfile.id.Value
-                  }
-                }
-              }
-            }
-          }
-          docAdaptation.Save()
-        } catch (e) {
-          log(e.message + " #42447 Прикрепление профилей КПЭ к плану адаптации")
-        }
-
-				if (!docAdaptation.TopElem.plan_readiness_date.HasValue) {
-					catMaxEndDateTask = ArrayOptMax(ArraySelect(docAdaptation.TopElem.tasks, "This.plan_date.HasValue"), "plan_date");
-					if (catMaxEndDateTask != undefined) {
-						docAdaptation.TopElem.plan_readiness_date = catMaxEndDateTask.plan_date;
-						docAdaptation.Save()
-					}
-				}
-			} else {
-				iAdaptationID = catAdaptation.id;
-				docAdaptation = tools.open_doc(iAdaptationID);
-				if (docAdaptation == undefined) {
-					log("Не удалось открыть карточку адаптации " + iAdaptationID);
-					continue;
-				}
-				arrTempObjectRequirements = ArraySelect(arrTempObjectRequirements, "!docAdaptation.TopElem.tasks.ChildByKeyExists( This.requirement_object_id, 'typical_development_program_id' )");
-				if (ArrayOptFirstElem(arrTempObjectRequirements) == undefined) {
-					continue;
-				}
-			}
-		} catch (ex) {
-			log("Автоматическое назначение адаптаций " + ex);
-		}
-	}
-	log("Создано адаптаций " + iCountCreated)
-
-  return resultObj
+  return result;
 }
 
+// #endregion
+
+// #region Обработка запросов API
+/** Обрабатывает запрос с selectedAction для назначения обучения или добавления в группу. */
 function dataReducer(body, userId) {
   var selectedAction = body.GetOptProperty('selectedAction');
   var action = ObjectType(selectedAction) === 'JsObject' ? selectedAction.GetOptProperty('value', '') : '';
@@ -1981,6 +2384,7 @@ function dataReducer(body, userId) {
   }
 }
 
+/** Определяет раздел для метода API, проверяет доступ и вызывает обработчик операции. */
 function handler(body, method, userId) {
   if (method === 'checkUserRole') {
     return checkUserRole(userId);
@@ -2015,6 +2419,7 @@ function handler(body, method, userId) {
   }
 }
 
+/** Проверяет авторизацию, читает JSON запроса и формирует JSON-ответ или HTTP-ошибку. */
 function main(req, res) {
   if (req.Method === 'OPTIONS') {
     req.SetRespStatus(204, '');
@@ -2058,4 +2463,5 @@ function main(req, res) {
 }
 
 main(Request, Response);
+// #endregion
 %>
