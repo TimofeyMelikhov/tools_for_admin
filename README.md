@@ -28,6 +28,4 @@ npm.cmd test
 npm.cmd run build
 ```
 
-Сборка создаёт `dist/index.html` и `dist/assets/`. Для публикации подготовьте ZIP с одной корневой папкой `tools_for_admin/`, в которой лежит `dist/`, и загрузите в разделе «Управление системой → Консоль релизов» по адресу `/_wt/adminTool/systemManagement/releases`. Старый адрес `/_wt/project_release_console` ведёт туда же. Серверный шаблон `admin_tools_backend` обновляют из зеркала через `ws.ps1 deploy-page`. Пути хранения релизов и ограничения файлов заданы в `CONFIG.RELEASES` этого шаблона.
-
-При переносе со старой консоли сначала настройте `systemManagementGroup` в `admin_tools_backend` и опубликуйте сборку. Затем примените шаблоны совместимости. [Старый адрес страницы](websoft/project_release_console.js) перенаправляет в инструменты администратора, [старый API](websoft/project_release_api.js) отвечает HTTP 410.
+Сборка создаёт `dist/index.html` и `dist/assets/`. Для публикации подготовьте ZIP с одной корневой папкой `tools_for_admin/`, в которой лежит `dist/`, и загрузите в разделе «Управление системой → Консоль релизов» по адресу `/_wt/adminTool/systemManagement/releases`. Серверный шаблон `admin_tools_backend` обновляют из зеркала через `ws.ps1 deploy-page`. Пути хранения релизов и ограничения файлов заданы в `CONFIG.RELEASES` этого шаблона.
