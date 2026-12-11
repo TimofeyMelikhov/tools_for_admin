@@ -1,5 +1,6 @@
 import { type FC } from 'react'
 
+import { FiSettings } from 'react-icons/fi'
 import { Link } from 'react-router-dom'
 
 import type { MenuResponse } from '@/shared/api/types'
@@ -13,7 +14,7 @@ export const MenuItem: FC<{ item: MenuResponse }> = ({ item }) => {
 			aria-labelledby={`menu-title-${item.id}`}
 		>
 			<div className={styles.cardImage}>
-				<img src={item.image} alt={item.title || 'Изображение раздела'} />
+				{item.image ? <img src={item.image} alt={item.title} /> : <FiSettings size={64} aria-hidden />}
 			</div>
 
 			<div className={styles.cardInfo}>

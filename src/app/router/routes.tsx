@@ -2,6 +2,7 @@ import { type ReactElement, Suspense, lazy } from 'react'
 
 import { AppLayout } from '@/widgets/layout'
 
+import { SYSTEM_MANAGEMENT_ROUTE } from '@/shared/config'
 import { Preloader } from '@/shared/ui/preloader'
 
 import { ProtectedRoute } from './ProtectedRoute'
@@ -94,6 +95,12 @@ const CheckMentorsDataWidget = lazy(() =>
 	import('@/features/mentors/CheckMentorsData').then(module => ({
 		default: module.CheckMentorsDataWidget
 	}))
+)
+const SystemManagementPage = lazy(() =>
+	import('@/pages/systemManagement').then(module => ({ default: module.SystemManagementPage }))
+)
+const ReleaseConsole = lazy(() =>
+	import('@/features/system/releaseConsole/ui/ReleaseConsole').then(module => ({ default: module.ReleaseConsole }))
 )
 const NotFoundPage = lazy(() =>
 	import('@/pages/notFound').then(module => ({ default: module.NotFoundPage }))
@@ -191,6 +198,17 @@ export const routesConfig: RouteConfig[] = [
 						path: 'checkData',
 						element: withSuspense(<CheckMentorsDataWidget />)
 					}
+				]
+			},
+			{
+				path: SYSTEM_MANAGEMENT_ROUTE,
+				element: withSuspense(
+					<ProtectedRoute>
+						<SystemManagementPage />
+					</ProtectedRoute>
+				),
+				children: [
+					{ path: 'releases', element: withSuspense(<ReleaseConsole />) }
 				]
 			},
 			{ path: '*', element: withSuspense(<NotFoundPage />) }

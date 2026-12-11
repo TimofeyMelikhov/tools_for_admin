@@ -31,7 +31,7 @@ export interface MenuResponse {
 	id: number
 	title: string
 	route: string
-	image: string
+	image?: string
 }
 
 export interface SearchRequest {
