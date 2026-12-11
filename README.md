@@ -28,4 +28,16 @@ npm.cmd test
 npm.cmd run build
 ```
 
-Сборка создаёт `dist/index.html` и `dist/assets/`. Для публикации подготовьте ZIP с одной корневой папкой `tools_for_admin/`, в которой лежит `dist/`, и загрузите в разделе «Управление системой → Консоль релизов» по адресу `/_wt/adminTool/systemManagement/releases`. Серверный шаблон `admin_tools_backend` обновляют из зеркала через `ws.ps1 deploy-page`. Пути хранения релизов и ограничения файлов заданы в `CONFIG.RELEASES` этого шаблона.
+Сборка создаёт `dist/index.html` и `dist/assets/`. Для публикации подготовьте ZIP с одной корневой папкой `tools_for_admin/`, в которой лежит `dist/`, и загрузите в разделе «Управление системой → Консоль релизов» по адресу `/_wt/adminTool/systemManagement/releases`. Серверный шаблон `admin_tools_backend` обновляют из зеркала через `ws.ps1 deploy-page`. Пути хранения релизов и ограничения файлов заданы в `CONFIG.RELEASES` библиотеки [admin_tools_release_service](websoft/admin_tools_release_service.js).
+
+## Переход на библиотеку релизов
+
+1. Через действующую консоль опубликуйте [admin_tools_release_service.js](websoft/admin_tools_release_service.js) как серверную библиотеку. Сохраните исходную кодировку UTF-8 с BOM.
+2. Перезапустите службу WebSoft. Выполните в серверном контексте вызов библиотеки для чтения списка проектов. Ожидается ответ с `success: true` и массивом `targets`.
+
+   ```javascript
+   tools.call_code_library_method('admin_tools_release_service', 'runReleaseOperation',
+     ['list_release_targets', '', '', '', '']);
+   ```
+
+3. После успешной проверки обновите шаблон `admin_tools_backend` из [tolls_backend.js](tolls_backend.js). Откройте консоль в «Управлении системой» под учётной записью из группы доступа и проверьте историю проекта.
